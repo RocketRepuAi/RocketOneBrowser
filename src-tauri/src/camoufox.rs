@@ -348,76 +348,21 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Installs a lightweight NewTab WebExtension (`newtab@rocketone.app.xpi`) into the profile
-/// so clicking `+` (New Tab) in Camoufox opens our synced customizable RocketOne Speed Dial.
-fn install_newtab_extension(pdir: &Path) -> Result<(), String> {
-    use zip::write::SimpleFileOptions;
-
-    let ext_dir = pdir.join("extensions");
-    fs::create_dir_all(&ext_dir)
-        .map_err(|e| format!("Не удалось создать папку extensions: {e}"))?;
-    let xpi_path = ext_dir.join("newtab@rocketone.app.xpi");
-    let file = File::create(&xpi_path)
-        .map_err(|e| format!("Не удалось создать newtab extension: {e}"))?;
-    let mut writer = zip::ZipWriter::new(file);
-    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-    let manifest = r#"{
-  "manifest_version": 2,
-  "name": "RocketOne New Tab",
-  "version": "1.0.0",
-  "description": "Synced RocketOne Speed Dial for New Tabs",
-  "browser_specific_settings": {
-    "gecko": {
-      "id": "newtab@rocketone.app"
+/// Terminates any orphaned/zombie camoufox.exe processes that may hold locks on DLLs or profile parent.lock
+pub fn kill_stray_camoufox() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/IM", "camoufox.exe"])
+            .creation_flags(0x08000000)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
-  },
-  "chrome_url_overrides": {
-    "newtab": "newtab.html"
-  },
-  "permissions": [
-    "http://127.0.0.1:47891/*"
-  ]
-}"#;
-
-    // Inline script is blocked by Firefox extension CSP unless externalized to newtab.js,
-    // so we split HTML and JS cleanly inside the XPI!
-    let full_html = crate::speeddial_server::speeddial_page_html();
-    let (html_head, script_part) = full_html
-        .split_once("<script>")
-        .unwrap_or((full_html.as_str(), ""));
-    let js_code = script_part
-        .split_once("</script>")
-        .map(|(js, _)| js)
-        .unwrap_or("");
-    let ext_html = format!("{html_head}<script src=\"newtab.js\"></script>\n</body>\n</html>\n");
-
-    writer
-        .start_file("manifest.json", opts)
-        .map_err(|e| e.to_string())?;
-    writer
-        .write_all(manifest.as_bytes())
-        .map_err(|e| e.to_string())?;
-
-    writer
-        .start_file("newtab.html", opts)
-        .map_err(|e| e.to_string())?;
-    writer
-        .write_all(ext_html.as_bytes())
-        .map_err(|e| e.to_string())?;
-
-    writer
-        .start_file("newtab.js", opts)
-        .map_err(|e| e.to_string())?;
-    writer
-        .write_all(js_code.as_bytes())
-        .map_err(|e| e.to_string())?;
-
-    writer.finish().map_err(|e| e.to_string())?;
-    Ok(())
 }
 
-/// Injects Opera GX theme (`userChrome.css`), NewTab WebExtension, and proxy/privacy preferences (`user.js`).
+/// Injects Opera GX theme (`userChrome.css`) and proxy/privacy/bookmarks/tab-groups preferences (`user.js`).
 pub fn prepare_profile_files(
     profile: &BrowserProfile,
     cfg: &AppConfig,
@@ -431,10 +376,13 @@ pub fn prepare_profile_files(
     let accent = &cfg.accent_color;
     let speeddial_url = crate::speeddial_server::speeddial_url();
 
-    // 1. Install synced NewTab WebExtension so `+` opens RocketOne Speed Dial
-    let _ = install_newtab_extension(&pdir);
+    // Remove legacy unused XPI if present (AutoConfig rocketone.cfg handles New Tab natively)
+    let legacy_xpi = pdir.join("extensions").join("newtab@rocketone.app.xpi");
+    if legacy_xpi.exists() {
+        let _ = fs::remove_file(&legacy_xpi);
+    }
 
-    // 2. Opera GX-inspired userChrome.css + hide duplicate titlebar buttons inside embedded window
+    // 1. Opera GX-inspired userChrome.css + hide duplicate titlebar buttons and Firefox Account icon
     let user_chrome_css = format!(
         r#"/* RocketOne GX Theme */
 :root {{
@@ -481,13 +429,10 @@ pub fn prepare_profile_files(
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 3. user.js: enable userChrome.css, bookmarks bar, colored tab groups, synced homepage, and WebRTC/DNS protection
+    // 2. user.js: enable userChrome.css, bookmarks bar, colored tab groups, synced homepage, and WebRTC/DNS protection
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
-user_pref("xpinstall.signatures.required", false);
-user_pref("extensions.autoDisableScopes", 0);
-user_pref("extensions.enabledScopes", 15);
 user_pref("browser.startup.homepage", "{speeddial_url}");
 user_pref("browser.startup.page", 1);
 user_pref("browser.toolbars.bookmarks.visibility", "always");
@@ -603,12 +548,6 @@ pub fn launch_camoufox_profile(
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null());
-
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
 
     cmd.spawn()
         .map_err(|e| format!("Ошибка запуска Camoufox ({}): {e}", exe.display()))

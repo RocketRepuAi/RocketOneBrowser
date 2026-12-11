@@ -188,6 +188,8 @@ async fn stop_all_profiles_internal(state: &AppState) {
         let _ = rp.child.kill();
         let _ = rp.child.wait();
     }
+    drop(running);
+    camoufox::kill_stray_camoufox();
 }
 
 fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)> {
@@ -497,12 +499,13 @@ async fn launch_profile(
     )
     .await;
 
-    // Background task: detect the new Camoufox window within ~20ms and embed it inside RocketOne
+    // Background task: detect the new Camoufox window and embed it inside RocketOne
     let app_for_embed = app.clone();
     let pid_str = profile_id.clone();
     tauri::async_runtime::spawn(async move {
-        for _ in 0..600 {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let mut embedded = false;
+        for _ in 0..300 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
             if let Some(new_hwnd) = window_embed::find_new_mozilla_window(&before_hwnds) {
                 let Some(st) = app_for_embed.try_state::<AppState>() else {
                     break;
@@ -513,7 +516,6 @@ async fn launch_profile(
                         rp.hwnd = Some(new_hwnd);
                         window_embed::embed_window(new_hwnd, parent_hwnd, x, y, w, h);
                     }
-                    // Hide any previously shown embedded profile after showing the new one (no flicker)
                     for (other_id, other_rp) in running.iter() {
                         if other_id != &pid_str {
                             if let Some(oh) = other_rp.hwnd {
@@ -523,8 +525,25 @@ async fn launch_profile(
                     }
                 }
                 *st.active_embedded_profile.lock().await = Some(pid_str.clone());
-                let _ = app_for_embed.emit("active-browser-changed", Some(pid_str));
+                let _ = app_for_embed.emit("active-browser-changed", Some(pid_str.clone()));
+                embedded = true;
                 break;
+            }
+        }
+        if !embedded {
+            if let Some(st) = app_for_embed.try_state::<AppState>() {
+                if let Some(mut rp) = st.running_profiles.lock().await.remove(&pid_str) {
+                    rp.proxy.stop();
+                    let _ = rp.child.kill();
+                }
+                emit_running_profiles(&app_for_embed, &st).await;
+                push_log(
+                    &app_for_embed,
+                    &st,
+                    "error",
+                    "Окно Camoufox не появилось за 15 сек (возможно, профиль был занят). Попробуйте снова.",
+                )
+                .await;
             }
         }
     });
@@ -542,7 +561,6 @@ async fn focus_embedded_profile(
         return Ok(());
     };
     let running = state.running_profiles.lock().await;
-    // Show target first, then hide others to avoid empty-frame flash
     if let Some(rp) = running.get(&profile_id) {
         if let Some(hwnd) = rp.hwnd {
             window_embed::resize_embedded(hwnd, x, y, w, h);
@@ -618,6 +636,8 @@ async fn install_or_update_camoufox(
 ) -> Result<CamoufoxReleaseInfo, String> {
     stop_all_profiles_internal(&state).await;
     emit_running_profiles(&app, &state).await;
+    // Wait for Windows to release all DLL handles (e.g. CoreMessagingXP.dll)
+    tokio::time::sleep(Duration::from_millis(700)).await;
 
     push_log(&app, &state, "info", "Проверка последнего релиза Camoufox...").await;
     let installed = state.config.lock().await.installed_camoufox_version.clone();
@@ -1206,6 +1226,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
         .setup(|app| {
+            camoufox::kill_stray_camoufox();
             let _ = setup_tray(app);
             spawn_telemetry_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());

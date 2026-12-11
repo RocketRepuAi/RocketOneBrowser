@@ -6,17 +6,30 @@ mod imp {
     use std::collections::HashSet;
     use std::ffi::c_void;
     use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetWindowLongPtrW, IsWindow, IsWindowVisible, PostMessageW,
-        SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_CLOSE, WS_CAPTION, WS_CHILD,
-        WS_EX_APPWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+        BringWindowToTop, EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowRect, IsWindow,
+        IsWindowVisible, PostMessageW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
+        WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
     };
 
     unsafe extern "system" fn enum_mozilla_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if IsWindowVisible(hwnd) == 0 {
             return 1;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut rect) != 0 {
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w < 200 || h < 150 {
+                return 1;
+            }
         }
         let mut class_buf = [0u16; 128];
         let len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
@@ -65,12 +78,10 @@ mod imp {
             let child = child_hwnd as HWND;
             let parent = parent_hwnd as HWND;
 
-            // Remove top-level caption/borders/popup and turn into a child window
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let new_style = (style & !(WS_CAPTION | WS_THICKFRAME | WS_POPUP)) | WS_CHILD | WS_VISIBLE;
             SetWindowLongPtrW(child, GWL_STYLE, new_style as isize);
 
-            // Remove taskbar entry
             let ex_style = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
             let new_ex_style = ex_style & !WS_EX_APPWINDOW;
             SetWindowLongPtrW(child, GWL_EXSTYLE, new_ex_style as isize);
@@ -85,6 +96,7 @@ mod imp {
                 height.max(200),
                 SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             );
+            BringWindowToTop(child);
         }
     }
 
@@ -109,6 +121,7 @@ mod imp {
         if is_window_alive(child_hwnd) {
             unsafe {
                 ShowWindow(child_hwnd as HWND, SW_SHOW);
+                BringWindowToTop(child_hwnd as HWND);
             }
         }
     }

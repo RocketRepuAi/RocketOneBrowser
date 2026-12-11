@@ -495,29 +495,29 @@ async fn launch_profile(
     )
     .await;
 
-    // Background task: detect the new Camoufox window and embed it inside RocketOne's single window
+    // Background task: detect the new Camoufox window within ~20ms and embed it inside RocketOne
     let app_for_embed = app.clone();
     let pid_str = profile_id.clone();
     tauri::async_runtime::spawn(async move {
-        for _ in 0..100 {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+        for _ in 0..600 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
             if let Some(new_hwnd) = window_embed::find_new_mozilla_window(&before_hwnds) {
                 let Some(st) = app_for_embed.try_state::<AppState>() else {
                     break;
                 };
                 if let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&app_for_embed) {
                     let mut running = st.running_profiles.lock().await;
-                    // Hide any previously shown embedded profile
+                    if let Some(rp) = running.get_mut(&pid_str) {
+                        rp.hwnd = Some(new_hwnd);
+                        window_embed::embed_window(new_hwnd, parent_hwnd, x, y, w, h);
+                    }
+                    // Hide any previously shown embedded profile after showing the new one (no flicker)
                     for (other_id, other_rp) in running.iter() {
                         if other_id != &pid_str {
                             if let Some(oh) = other_rp.hwnd {
                                 window_embed::hide_embedded(oh);
                             }
                         }
-                    }
-                    if let Some(rp) = running.get_mut(&pid_str) {
-                        rp.hwnd = Some(new_hwnd);
-                        window_embed::embed_window(new_hwnd, parent_hwnd, x, y, w, h);
                     }
                 }
                 *st.active_embedded_profile.lock().await = Some(pid_str.clone());
@@ -540,12 +540,16 @@ async fn focus_embedded_profile(
         return Ok(());
     };
     let running = state.running_profiles.lock().await;
-    for (id, rp) in running.iter() {
+    // Show target first, then hide others to avoid empty-frame flash
+    if let Some(rp) = running.get(&profile_id) {
         if let Some(hwnd) = rp.hwnd {
-            if id == &profile_id {
-                window_embed::resize_embedded(hwnd, x, y, w, h);
-                window_embed::show_embedded(hwnd);
-            } else {
+            window_embed::resize_embedded(hwnd, x, y, w, h);
+            window_embed::show_embedded(hwnd);
+        }
+    }
+    for (id, rp) in running.iter() {
+        if id != &profile_id {
+            if let Some(hwnd) = rp.hwnd {
                 window_embed::hide_embedded(hwnd);
             }
         }
@@ -1029,9 +1033,38 @@ async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Resul
 
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new(&installer_path)
+        use std::os::windows::process::CommandExt;
+
+        let current_exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| r"C:\Program Files\RocketOne\rocket-one.exe".to_string());
+        let inst = installer_path.to_string_lossy().replace('\'', "''");
+        let exe_escaped = current_exe.replace('\'', "''");
+
+        // Run NSIS installer completely silently (/S) in the background, delete temp setup,
+        // and relaunch RocketOne automatically — zero Uninstall/Install wizard popups!
+        let ps_script = format!(
+            "Start-Sleep -Milliseconds 800; \
+             Start-Process -FilePath '{inst}' -ArgumentList '/S' -Wait -WindowStyle Hidden; \
+             Remove-Item -LiteralPath '{inst}' -Force -ErrorAction SilentlyContinue; \
+             Start-Sleep -Milliseconds 400; \
+             if (Test-Path '{exe_escaped}') {{ Start-Process -FilePath '{exe_escaped}' }}"
+        );
+
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &ps_script,
+            ])
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .spawn()
-            .map_err(|e| format!("Не удалось запустить установщик: {e}"))?;
+            .map_err(|e| format!("Не удалось запустить тихое обновление: {e}"))?;
+
         app.exit(0);
         Ok(())
     }

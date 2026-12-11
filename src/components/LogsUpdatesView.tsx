@@ -145,7 +145,11 @@ export function LogsUpdatesView({
               className="px-3 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] cursor-pointer disabled:opacity-40 flex items-center gap-1"
             >
               {busyApp ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
-              {busyApp ? `${appDownloadPct}%` : "Обновить"}
+              {busyApp
+                ? appDownloadPct >= 100
+                  ? "Установка..."
+                  : `${appDownloadPct}%`
+                : "Обновить"}
             </button>
           </div>
         </div>

@@ -483,6 +483,7 @@ user_pref("extensions.autoDisableScopes", 0);
 user_pref("extensions.enabledScopes", 15);
 user_pref("browser.startup.homepage", "{speeddial_url}");
 user_pref("browser.startup.page", 1);
+user_pref("browser.toolbars.bookmarks.visibility", "never");
 user_pref("network.proxy.type", 1);
 user_pref("network.proxy.http", "127.0.0.1");
 user_pref("network.proxy.http_port", {local_proxy_port});
@@ -500,6 +501,38 @@ user_pref("browser.shell.checkDefaultBrowser", false);
     Ok((pdir, speeddial_url))
 }
 
+/// Installs Firefox AutoConfig (`defaults/pref/autoconfig.js` + `rocketone.cfg`) in the Camoufox
+/// install folder so clicking `+` or pressing Ctrl+T ALWAYS opens our synced RocketOne Speed Dial.
+fn install_camoufox_autoconfig(exe_path: &Path, speeddial_url: &str) {
+    let Some(install_dir) = exe_path.parent() else {
+        return;
+    };
+    let pref_dir = install_dir.join("defaults").join("pref");
+    let _ = fs::create_dir_all(&pref_dir);
+
+    let autoconfig_js = r#"// RocketOne AutoConfig loader
+pref("general.config.filename", "rocketone.cfg");
+pref("general.config.obscure_value", 0);
+pref("general.config.sandbox_enabled", false);
+"#;
+    let _ = fs::write(pref_dir.join("autoconfig.js"), autoconfig_js);
+
+    let rocketone_cfg = format!(
+        r#"// RocketOne AutoConfig — override New Tab (+) to synced RocketOne Speed Dial
+try {{
+  const {{ AboutNewTab }} = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
+  AboutNewTab.newTabURL = "{speeddial_url}";
+}} catch (e) {{
+  try {{
+    const {{ AboutNewTab }} = ChromeUtils.import("resource:///modules/AboutNewTab.jsm");
+    AboutNewTab.newTabURL = "{speeddial_url}";
+  }} catch (e2) {{}}
+}}
+"#
+    );
+    let _ = fs::write(install_dir.join("rocketone.cfg"), rocketone_cfg);
+}
+
 pub fn launch_camoufox_profile(
     profile: &BrowserProfile,
     cfg: &AppConfig,
@@ -509,6 +542,7 @@ pub fn launch_camoufox_profile(
         .ok_or_else(|| "Движок Camoufox не установлен. Скачайте его в мастере настройки.".to_string())?;
 
     let (pdir, speeddial_url) = prepare_profile_files(profile, cfg, local_proxy_port)?;
+    install_camoufox_autoconfig(&exe, &speeddial_url);
     let fp = &profile.fingerprint;
 
     let camou_config = serde_json::json!({
@@ -540,6 +574,12 @@ pub fn launch_camoufox_profile(
     .stdin(Stdio::null())
     .stdout(Stdio::null())
     .stderr(Stdio::null());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
 
     cmd.spawn()
         .map_err(|e| format!("Ошибка запуска Camoufox ({}): {e}", exe.display()))

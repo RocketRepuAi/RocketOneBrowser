@@ -454,8 +454,15 @@ pub fn prepare_profile_files(
 }}
 
 .titlebar-buttonbox-container,
-.titlebar-spacer[type="post-tabs"] {{
+.titlebar-spacer[type="post-tabs"],
+#fxa-toolbar-menu-button {{
   display: none !important;
+}}
+
+#PersonalToolbar {{
+  background-color: #0e1014 !important;
+  border-bottom: 1px solid #1e2228 !important;
+  padding: 2px 6px !important;
 }}
 
 .tabbrowser-tab[selected="true"] .tab-background {{
@@ -474,7 +481,7 @@ pub fn prepare_profile_files(
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 3. user.js: enable userChrome.css, synced homepage, local proxy router, and WebRTC/DNS leak protection
+    // 3. user.js: enable userChrome.css, bookmarks bar, colored tab groups, synced homepage, and WebRTC/DNS protection
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
@@ -483,7 +490,8 @@ user_pref("extensions.autoDisableScopes", 0);
 user_pref("extensions.enabledScopes", 15);
 user_pref("browser.startup.homepage", "{speeddial_url}");
 user_pref("browser.startup.page", 1);
-user_pref("browser.toolbars.bookmarks.visibility", "never");
+user_pref("browser.toolbars.bookmarks.visibility", "always");
+user_pref("browser.tabs.groups.enabled", true);
 user_pref("network.proxy.type", 1);
 user_pref("network.proxy.http", "127.0.0.1");
 user_pref("network.proxy.http_port", {local_proxy_port});

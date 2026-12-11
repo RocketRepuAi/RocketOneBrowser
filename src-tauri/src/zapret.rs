@@ -303,6 +303,19 @@ fn tokenize_windows_args(input: &str) -> Vec<String> {
     tokens
 }
 
+#[cfg(target_os = "windows")]
+fn is_process_elevated() -> bool {
+    // Quick check via `net session` (succeeds only when elevated, zero extra FFI needed)
+    Command::new("net")
+        .arg("session")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 pub fn start_zapret_process(strategy_name: &str, cfg: &AppConfig) -> Result<Child, String> {
     let root = zapret_dir();
     ensure_user_lists(&root);
@@ -315,9 +328,40 @@ pub fn start_zapret_process(strategy_name: &str, cfg: &AppConfig) -> Result<Chil
         ));
     }
 
-    // Enable TCP timestamps on Windows (recommended by zapret service.bat)
     #[cfg(target_os = "windows")]
     {
+        if !is_process_elevated() {
+            // RocketOne runs as standard user (no UAC on launch); elevate only winws for WinDivert!
+            let exe_s = parsed.executable.to_string_lossy().replace('\'', "''");
+            let cwd_s = parsed.working_dir.to_string_lossy().replace('\'', "''");
+            let args_ps: Vec<String> = parsed
+                .args
+                .iter()
+                .map(|a| format!("'{}'", a.replace('\'', "''")))
+                .collect();
+            let ps_cmd = format!(
+                "netsh interface tcp set global timestamps=enabled | Out-Null; \
+                 Start-Process -FilePath '{exe_s}' -WorkingDirectory '{cwd_s}' -ArgumentList @({}) -Verb RunAs -WindowStyle Hidden",
+                args_ps.join(",")
+            );
+            return Command::new("powershell")
+                .args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    &ps_cmd,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Ошибка запуска Zapret с правами администратора: {e}"));
+        }
+
         let _ = Command::new("netsh")
             .args(["interface", "tcp", "set", "global", "timestamps=enabled"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -345,13 +389,41 @@ pub fn start_zapret_process(strategy_name: &str, cfg: &AppConfig) -> Result<Chil
 pub fn kill_stray_winws() {
     #[cfg(target_os = "windows")]
     {
+        let mut any_failed = false;
         for exe in ["winws2.exe", "winws.exe"] {
-            let _ = Command::new("taskkill")
+            let ok = Command::new("taskkill")
                 .args(["/F", "/IM", exe])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !ok {
+                any_failed = true;
+            }
+        }
+        // If winws was launched elevated while RocketOne is non-elevated, stop it via RunAs only if still running
+        if any_failed && !is_process_elevated() {
+            let check = Command::new("tasklist")
+                .args(["/FI", "IMAGENAME eq winws2.exe"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+            let running = check
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("winws2.exe"))
+                .unwrap_or(false);
+            if running {
+                let _ = Command::new("powershell")
+                    .args([
+                        "-NoProfile",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        "Start-Process taskkill -ArgumentList '/F /IM winws2.exe /IM winws.exe' -Verb RunAs -WindowStyle Hidden -Wait",
+                    ])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status();
+            }
         }
     }
 }

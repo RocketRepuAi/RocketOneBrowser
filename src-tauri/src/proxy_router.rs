@@ -291,8 +291,13 @@ async fn connect_via_socks5(
     target_host: &str,
     target_port: u16,
 ) -> Result<TcpStream, String> {
+    let connect_timeout = if proxy_host == "127.0.0.1" || proxy_host == "localhost" {
+        Duration::from_millis(350)
+    } else {
+        Duration::from_secs(5)
+    };
     let mut stream = tokio::time::timeout(
-        Duration::from_secs(4),
+        connect_timeout,
         TcpStream::connect((proxy_host, proxy_port)),
     )
     .await

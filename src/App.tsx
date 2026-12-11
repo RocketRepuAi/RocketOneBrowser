@@ -6,6 +6,7 @@ import {
   Rocket,
   Shield,
   Terminal,
+  X,
 } from "lucide-react";
 import {
   autoProbeStrategies,
@@ -15,6 +16,7 @@ import {
   createProfile,
   deleteProfile,
   disconnectZapret,
+  focusEmbeddedProfile,
   getAppVersion,
   getConfig,
   getEnvironmentStatus,
@@ -22,8 +24,10 @@ import {
   getProfiles,
   getRunningProfiles,
   getZapretStatus,
+  hideAllEmbedded,
   isTauri,
   launchProfile,
+  onActiveBrowserChanged,
   onAppDownloadProgress,
   onCamoufoxProgress,
   onGxTelemetry,
@@ -122,8 +126,9 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState("0.1.1");
   const [showWizard, setShowWizard] = useState(false);
+  const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
 
   // Sync dynamic CSS --accent variable whenever accentColor changes
   useEffect(() => {
@@ -182,6 +187,11 @@ export function App() {
       unlisteners.push(
         await onRunningProfilesChanged((ids) => {
           if (mounted) setRunningIds(ids);
+        })
+      );
+      unlisteners.push(
+        await onActiveBrowserChanged((pid) => {
+          if (mounted) setActiveBrowserId(pid);
         })
       );
       unlisteners.push(
@@ -339,23 +349,76 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0c0e] text-zinc-100 overflow-hidden border-t-2 border-[var(--accent)]">
-      {/* Slim Top Status Bar */}
-      <header className="h-10 bg-[#090a0c] border-b border-zinc-800/80 px-3 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2.5">
-          <Rocket className="w-4 h-4 gx-accent-text" />
-          <span className="text-xs font-bold tracking-wider uppercase text-white">
-            Rocket<span className="gx-accent-text">One</span>
-          </span>
-          <span className="text-[10px] text-zinc-500 font-mono">v{appVersion}</span>
+      {/* Slim Top Tab & Status Bar (Opera GX style) */}
+      <header className="h-10 bg-[#090a0c] border-b border-zinc-800/80 px-3 flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
+          <button
+            onClick={() => {
+              setActiveBrowserId(null);
+              if (isTauri()) hideAllEmbedded().catch(() => {});
+            }}
+            className="flex items-center gap-2 pr-2 shrink-0 cursor-pointer"
+            title="Показать панель RocketOne"
+          >
+            <Rocket className="w-4 h-4 gx-accent-text" />
+            <span className="text-xs font-bold tracking-wider uppercase text-white">
+              Rocket<span className="gx-accent-text">One</span>
+            </span>
+          </button>
+
+          {/* Active profile tabs right inside the single RocketOne window */}
+          {runningIds.length > 0 && (
+            <div className="flex items-center gap-1.5 pl-2 border-l border-zinc-800">
+              {runningIds.map((rid) => {
+                const prof = profiles.find((p) => p.id === rid);
+                if (!prof) return null;
+                const isActiveTab = activeBrowserId === rid;
+                return (
+                  <div
+                    key={rid}
+                    onClick={() => {
+                      setShowWizard(false);
+                      setActiveBrowserId(rid);
+                      if (isTauri()) focusEmbeddedProfile(rid).catch(() => {});
+                    }}
+                    className={`flex items-center gap-2 px-2.5 py-1 rounded-t-lg text-xs cursor-pointer transition border ${
+                      isActiveTab
+                        ? "bg-[#15181d] text-white gx-accent-border border-b-transparent"
+                        : "bg-[#0e1014] text-zinc-400 border-zinc-800/80 hover:text-zinc-200"
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: prof.tagColor }}
+                    />
+                    <span className="max-w-[120px] truncate font-medium">
+                      {prof.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleStopProfile(rid);
+                      }}
+                      className="text-zinc-500 hover:text-red-400 cursor-pointer"
+                      title="Закрыть профиль"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center gap-3 text-[11px]">
+        <div className="flex items-center gap-3 text-[11px] shrink-0">
           <span className="text-zinc-400">
             RAM: <b className="text-zinc-200 font-mono">{telemetry.ramUsedGb.toFixed(2)} ГБ</b>
           </span>
           <span className="text-zinc-700">|</span>
           <span className="text-zinc-400">
-            Профилей активно:{" "}
+            Профилей:{" "}
             <b className="text-zinc-200 font-mono">{runningIds.length}</b>
           </span>
           <span className="text-zinc-700">|</span>
@@ -384,14 +447,16 @@ export function App() {
         <aside className="w-14 bg-[#08090b] border-r border-zinc-800/80 flex flex-col items-center py-3 gap-2 shrink-0">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = !showWizard && tab === item.id;
+            const active = !showWizard && activeBrowserId === null && tab === item.id;
             return (
               <button
                 key={item.id}
                 title={item.label}
                 onClick={() => {
                   setShowWizard(false);
+                  setActiveBrowserId(null);
                   setTab(item.id);
+                  if (isTauri()) hideAllEmbedded().catch(() => {});
                 }}
                 className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer ${
                   active

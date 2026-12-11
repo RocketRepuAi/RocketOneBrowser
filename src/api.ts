@@ -48,6 +48,9 @@ export const launchProfile = (profileId: string) =>
   invoke<void>("launch_profile", { profileId });
 export const stopProfile = (profileId: string) =>
   invoke<void>("stop_profile", { profileId });
+export const focusEmbeddedProfile = (profileId: string) =>
+  invoke<void>("focus_embedded_profile", { profileId });
+export const hideAllEmbedded = () => invoke<void>("hide_all_embedded");
 export const checkCamoufoxUpdate = () =>
   invoke<CamoufoxReleaseInfo>("check_camoufox_update");
 export const installOrUpdateCamoufox = () =>
@@ -104,3 +107,7 @@ export const onAppDownloadProgress = (
   cb: (pct: number) => void
 ): Promise<UnlistenFn> =>
   listen<number>("app-download-progress", (e) => cb(e.payload));
+export const onActiveBrowserChanged = (
+  cb: (profileId: string | null) => void
+): Promise<UnlistenFn> =>
+  listen<string | null>("active-browser-changed", (e) => cb(e.payload));

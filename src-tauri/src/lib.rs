@@ -4,6 +4,7 @@ mod cloudflare;
 mod config;
 mod gx_control;
 mod proxy_router;
+mod window_embed;
 mod zapret;
 
 use app_updater::AppReleaseInfo;
@@ -95,12 +96,15 @@ pub struct ProbeProgressPayload {
 pub struct RunningProfile {
     pub child: Child,
     pub proxy: ProfileProxyHandle,
+    pub hwnd: Option<usize>,
+    pub launched_at: Instant,
 }
 
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub profiles: Mutex<Vec<BrowserProfile>>,
     pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
+    pub active_embedded_profile: Mutex<Option<String>>,
     pub zapret_child: Mutex<Option<Child>>,
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
     pub logs: Mutex<Vec<LogEntry>>,
@@ -119,6 +123,7 @@ impl AppState {
             config: Mutex::new(cfg),
             profiles: Mutex::new(profiles),
             running_profiles: Mutex::new(HashMap::new()),
+            active_embedded_profile: Mutex::new(None),
             zapret_child: Mutex::new(None),
             zapret_status: Mutex::new(ZapretStatusSnapshot {
                 phase: ConnectionPhase::Disconnected,
@@ -172,12 +177,34 @@ async fn stop_zapret_internal(state: &AppState) {
 }
 
 async fn stop_all_profiles_internal(state: &AppState) {
+    *state.active_embedded_profile.lock().await = None;
     let mut running = state.running_profiles.lock().await;
     for (_, mut rp) in running.drain() {
+        if let Some(hwnd) = rp.hwnd {
+            window_embed::close_embedded(hwnd);
+        }
         rp.proxy.stop();
         let _ = rp.child.kill();
         let _ = rp.child.wait();
     }
+}
+
+fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)> {
+    let window = app.get_webview_window("main")?;
+    let size = window.inner_size().ok()?;
+    let scale = window.scale_factor().unwrap_or(1.0);
+    // Left Opera GX icon rail is 56px, top bar with profile tabs is 40px
+    let x = (56.0 * scale).round() as i32;
+    let y = (40.0 * scale).round() as i32;
+    let w = (size.width as i32 - x).max(240);
+    let h = (size.height as i32 - y).max(200);
+
+    #[cfg(target_os = "windows")]
+    let parent_hwnd = window.hwnd().ok()?.0 as usize;
+    #[cfg(not(target_os = "windows"))]
+    let parent_hwnd = 0usize;
+
+    Some((parent_hwnd, x, y, w, h))
 }
 
 async fn measure_connectivity(test_url: &str) -> Result<u64, String> {
@@ -422,6 +449,8 @@ async fn launch_profile(
     let proxy = proxy_router::start_profile_proxy(upstream, state.bandwidth.clone()).await?;
     let proxy_port = proxy.port;
 
+    let before_hwnds = window_embed::snapshot_mozilla_windows();
+
     let child = match camoufox::launch_camoufox_profile(&profile, &cfg, proxy_port) {
         Ok(c) => c,
         Err(err) => {
@@ -442,11 +471,15 @@ async fn launch_profile(
         cfg.cpu_limit_percent,
     );
 
-    state
-        .running_profiles
-        .lock()
-        .await
-        .insert(profile_id.clone(), RunningProfile { child, proxy });
+    state.running_profiles.lock().await.insert(
+        profile_id.clone(),
+        RunningProfile {
+            child,
+            proxy,
+            hwnd: None,
+            launched_at: Instant::now(),
+        },
+    );
 
     emit_running_profiles(&app, &state).await;
     push_log(
@@ -459,6 +492,82 @@ async fn launch_profile(
         ),
     )
     .await;
+
+    // Background task: detect the new Camoufox window and embed it inside RocketOne's single window
+    let app_for_embed = app.clone();
+    let pid_str = profile_id.clone();
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if let Some(new_hwnd) = window_embed::find_new_mozilla_window(&before_hwnds) {
+                let Some(st) = app_for_embed.try_state::<AppState>() else {
+                    break;
+                };
+                if let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&app_for_embed) {
+                    let mut running = st.running_profiles.lock().await;
+                    // Hide any previously shown embedded profile
+                    for (other_id, other_rp) in running.iter() {
+                        if other_id != &pid_str {
+                            if let Some(oh) = other_rp.hwnd {
+                                window_embed::hide_embedded(oh);
+                            }
+                        }
+                    }
+                    if let Some(rp) = running.get_mut(&pid_str) {
+                        rp.hwnd = Some(new_hwnd);
+                        window_embed::embed_window(new_hwnd, parent_hwnd, x, y, w, h);
+                    }
+                }
+                *st.active_embedded_profile.lock().await = Some(pid_str.clone());
+                let _ = app_for_embed.emit("active-browser-changed", Some(pid_str));
+                break;
+            }
+        }
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn focus_embedded_profile(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let Some((_, x, y, w, h)) = get_main_viewport_rect(&app) else {
+        return Ok(());
+    };
+    let running = state.running_profiles.lock().await;
+    for (id, rp) in running.iter() {
+        if let Some(hwnd) = rp.hwnd {
+            if id == &profile_id {
+                window_embed::resize_embedded(hwnd, x, y, w, h);
+                window_embed::show_embedded(hwnd);
+            } else {
+                window_embed::hide_embedded(hwnd);
+            }
+        }
+    }
+    drop(running);
+    *state.active_embedded_profile.lock().await = Some(profile_id.clone());
+    let _ = app.emit("active-browser-changed", Some(profile_id));
+    Ok(())
+}
+
+#[tauri::command]
+async fn hide_all_embedded(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let running = state.running_profiles.lock().await;
+    for rp in running.values() {
+        if let Some(hwnd) = rp.hwnd {
+            window_embed::hide_embedded(hwnd);
+        }
+    }
+    drop(running);
+    *state.active_embedded_profile.lock().await = None;
+    let _ = app.emit("active-browser-changed", Option::<String>::None);
     Ok(())
 }
 
@@ -469,9 +578,19 @@ async fn stop_profile(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     if let Some(mut rp) = state.running_profiles.lock().await.remove(&profile_id) {
+        if let Some(hwnd) = rp.hwnd {
+            window_embed::close_embedded(hwnd);
+        }
         rp.proxy.stop();
         let _ = rp.child.kill();
         let _ = rp.child.wait();
+    }
+    {
+        let mut active = state.active_embedded_profile.lock().await;
+        if active.as_deref() == Some(profile_id.as_str()) {
+            *active = None;
+            let _ = app.emit("active-browser-changed", Option::<String>::None);
+        }
     }
     emit_running_profiles(&app, &state).await;
     push_log(&app, &state, "info", "Окно профиля остановлено").await;
@@ -930,13 +1049,23 @@ fn spawn_telemetry_loop(app: AppHandle) {
                 continue;
             };
 
-            // Prune any Camoufox windows that the user closed manually
+            let (ram_used_gb, total_system_ram_gb, cpu_usage_percent) =
+                gx_control::sample_camoufox_resources(&mut sys);
+
+            // Only prune a profile when its embedded HWND is actually gone
+            // (never prune just because the initial camoufox launcher process re-execed!)
             let mut changed = false;
             let active_count = {
                 let mut running = state.running_profiles.lock().await;
                 let mut finished = Vec::new();
                 for (id, rp) in running.iter_mut() {
-                    if let Ok(Some(_)) = rp.child.try_wait() {
+                    if let Some(hwnd) = rp.hwnd {
+                        if !window_embed::is_window_alive(hwnd) {
+                            finished.push(id.clone());
+                        }
+                    } else if rp.launched_at.elapsed() > Duration::from_secs(20)
+                        && ram_used_gb == 0.0
+                    {
                         finished.push(id.clone());
                     }
                 }
@@ -952,8 +1081,6 @@ fn spawn_telemetry_loop(app: AppHandle) {
                 emit_running_profiles(&app, &state).await;
             }
 
-            let (ram_used_gb, total_system_ram_gb, cpu_usage_percent) =
-                gx_control::sample_camoufox_resources(&mut sys);
             let (upload_mbps, download_mbps) = state.bandwidth.take_throughput_mbps();
 
             let _ = app.emit(
@@ -1033,8 +1160,26 @@ pub fn run() {
             spawn_telemetry_loop(app.handle().clone());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Resized(_) => {
+                let app_handle = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        let active_id = state.active_embedded_profile.lock().await.clone();
+                        if let (Some(pid), Some((_, x, y, w, h))) =
+                            (active_id, get_main_viewport_rect(&app_handle))
+                        {
+                            let running = state.running_profiles.lock().await;
+                            if let Some(rp) = running.get(&pid) {
+                                if let Some(hwnd) = rp.hwnd {
+                                    window_embed::resize_embedded(hwnd, x, y, w, h);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            WindowEvent::CloseRequested { api, .. } => {
                 let minimize = tauri::async_runtime::block_on(async {
                     if let Some(s) = window.app_handle().try_state::<AppState>() {
                         s.config.lock().await.minimize_to_tray
@@ -1053,6 +1198,7 @@ pub fn run() {
                     });
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -1068,6 +1214,8 @@ pub fn run() {
             delete_profile,
             launch_profile,
             stop_profile,
+            focus_embedded_profile,
+            hide_all_embedded,
             check_camoufox_update,
             install_or_update_camoufox,
             get_zapret_status,

@@ -348,8 +348,76 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Injects Opera GX theme (`userChrome.css`), Speed Dial homepage (`speeddial.html`),
-/// and proxy/privacy preferences (`user.js`) into the profile directory.
+/// Installs a lightweight NewTab WebExtension (`newtab@rocketone.app.xpi`) into the profile
+/// so clicking `+` (New Tab) in Camoufox opens our synced customizable RocketOne Speed Dial.
+fn install_newtab_extension(pdir: &Path) -> Result<(), String> {
+    use zip::write::SimpleFileOptions;
+
+    let ext_dir = pdir.join("extensions");
+    fs::create_dir_all(&ext_dir)
+        .map_err(|e| format!("Не удалось создать папку extensions: {e}"))?;
+    let xpi_path = ext_dir.join("newtab@rocketone.app.xpi");
+    let file = File::create(&xpi_path)
+        .map_err(|e| format!("Не удалось создать newtab extension: {e}"))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+    let manifest = r#"{
+  "manifest_version": 2,
+  "name": "RocketOne New Tab",
+  "version": "1.0.0",
+  "description": "Synced RocketOne Speed Dial for New Tabs",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "newtab@rocketone.app"
+    }
+  },
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
+  "permissions": [
+    "http://127.0.0.1:47891/*"
+  ]
+}"#;
+
+    // Inline script is blocked by Firefox extension CSP unless externalized to newtab.js,
+    // so we split HTML and JS cleanly inside the XPI!
+    let full_html = crate::speeddial_server::speeddial_page_html();
+    let (html_head, script_part) = full_html
+        .split_once("<script>")
+        .unwrap_or((full_html.as_str(), ""));
+    let js_code = script_part
+        .split_once("</script>")
+        .map(|(js, _)| js)
+        .unwrap_or("");
+    let ext_html = format!("{html_head}<script src=\"newtab.js\"></script>\n</body>\n</html>\n");
+
+    writer
+        .start_file("manifest.json", opts)
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_all(manifest.as_bytes())
+        .map_err(|e| e.to_string())?;
+
+    writer
+        .start_file("newtab.html", opts)
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_all(ext_html.as_bytes())
+        .map_err(|e| e.to_string())?;
+
+    writer
+        .start_file("newtab.js", opts)
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_all(js_code.as_bytes())
+        .map_err(|e| e.to_string())?;
+
+    writer.finish().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Injects Opera GX theme (`userChrome.css`), NewTab WebExtension, and proxy/privacy preferences (`user.js`).
 pub fn prepare_profile_files(
     profile: &BrowserProfile,
     cfg: &AppConfig,
@@ -361,137 +429,12 @@ pub fn prepare_profile_files(
         .map_err(|e| format!("Не удалось создать папку профиля: {e}"))?;
 
     let accent = &cfg.accent_color;
+    let speeddial_url = crate::speeddial_server::speeddial_url();
 
-    // 1. Custom Opera GX-inspired Speed Dial HTML
-    let bg_css = match cfg.background_preset.as_str() {
-        "custom" => {
-            if let Some(data_url) = &cfg.custom_bg_data_url {
-                format!(
-                    "background: linear-gradient(rgba(11,12,14,0.68), rgba(11,12,14,0.82)), url('{data_url}') center/cover no-repeat fixed;"
-                )
-            } else {
-                format!("background: radial-gradient(circle at 25% 18%, {accent}2e 0%, #0b0c0e 58%);")
-            }
-        }
-        "grid" => format!(
-            "background-color: #0b0c0e; background-image: linear-gradient({accent}1c 1px, transparent 1px), linear-gradient(90deg, {accent}1c 1px, transparent 1px); background-size: 38px 38px;"
-        ),
-        "obsidian" => "background: radial-gradient(circle at 50% 0%, #1d2024 0%, #090a0b 70%);".to_string(),
-        "waves" => format!(
-            "background: radial-gradient(ellipse at 50% 110%, {accent}44 0%, #0d0e11 55%, #090a0c 100%);"
-        ),
-        _ => format!(
-            "background: radial-gradient(circle at 20% 25%, {accent}33 0%, transparent 45%), radial-gradient(circle at 80% 75%, {accent}22 0%, #0b0c0e 60%);"
-        ),
-    };
+    // 1. Install synced NewTab WebExtension so `+` opens RocketOne Speed Dial
+    let _ = install_newtab_extension(&pdir);
 
-    let net_label = match profile.network_mode.as_str() {
-        "zapretone" => "ZapretOne",
-        "custom" => "Свой прокси",
-        _ => "Прямое подключение",
-    };
-
-    let speeddial_html = format!(
-        r#"<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8" />
-<title>RocketOne — {profile_name}</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23{accent_hex}' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z'/%3E%3Cpath d='m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z'/%3E%3Cpath d='M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0'/%3E%3Cpath d='M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5'/%3E%3C/svg%3E" />
-<style>
-  :root {{ --accent: {accent}; }}
-  * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: "Segoe UI", system-ui, sans-serif; }}
-  body {{
-    min-height: 100vh;
-    color: #f1f3f1;
-    {bg_css}
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 36px 24px;
-  }}
-  .top-badge {{
-    position: fixed; top: 18px; right: 22px;
-    display: flex; align-items: center; gap: 10px;
-    background: rgba(15,17,19,0.82);
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, #2a2e33);
-    padding: 7px 14px; border-radius: 999px; font-size: 12px; color: #d6dbd6;
-    backdrop-filter: blur(10px);
-  }}
-  .dot {{ width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }}
-  .brand {{ font-size: 28px; font-weight: 800; letter-spacing: 0.04em; margin-bottom: 22px; }}
-  .brand span {{ color: var(--accent); }}
-  .search-form {{
-    width: 100%; max-width: 560px; margin-bottom: 34px;
-  }}
-  .search-input {{
-    width: 100%; padding: 14px 20px; border-radius: 12px;
-    background: rgba(18, 20, 23, 0.88);
-    border: 1px solid color-mix(in srgb, var(--accent) 40%, #2c3036);
-    color: #fff; font-size: 15px; outline: none;
-    transition: border-color .2s, box-shadow .2s;
-  }}
-  .search-input:focus {{
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-  }}
-  .grid {{
-    display: grid; grid-template-columns: repeat(4, minmax(120px, 150px)); gap: 16px;
-  }}
-  .tile {{
-    position: relative;
-    height: 92px;
-    border-radius: 8px;
-    clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 14px), calc(100% - 14px) 100%, 0 100%, 0 14px);
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-    text-decoration: none; color: #fff; font-weight: 600; font-size: 13px;
-    border: 1px solid rgba(255,255,255,0.12);
-    transition: transform .15s ease, filter .15s ease;
-  }}
-  .tile:hover {{ transform: translateY(-3px); filter: brightness(1.12); }}
-  .sub {{ font-size: 11px; opacity: 0.78; font-weight: 400; }}
-</style>
-</head>
-<body>
-  <div class="top-badge">
-    <span class="dot"></span>
-    <strong>{profile_name}</strong>
-    <span>•</span>
-    <span>{tag}</span>
-    <span>•</span>
-    <span>{net_label}</span>
-  </div>
-  <div class="brand">ROCKET<span>ONE</span></div>
-  <form class="search-form" action="https://www.google.com/search" method="GET">
-    <input class="search-input" name="q" placeholder="Найти в интернете или введите адрес..." autofocus />
-  </form>
-  <div class="grid">
-    <a class="tile" href="https://www.youtube.com" style="background:linear-gradient(135deg,#c91e1e,#7a0f0f)">YouTube<span class="sub">youtube.com</span></a>
-    <a class="tile" href="https://discord.com/app" style="background:linear-gradient(135deg,#5865f2,#343ca8)">Discord<span class="sub">discord.com</span></a>
-    <a class="tile" href="https://www.twitch.tv" style="background:linear-gradient(135deg,#7c3aed,#4c1d95)">Twitch<span class="sub">twitch.tv</span></a>
-    <a class="tile" href="https://www.reddit.com" style="background:linear-gradient(135deg,#ea580c,#9a3412)">Reddit<span class="sub">reddit.com</span></a>
-    <a class="tile" href="https://www.speedtest.net" style="background:linear-gradient(135deg,#1f2937,#0f172a)">Speedtest<span class="sub">speedtest.net</span></a>
-    <a class="tile" href="https://github.com" style="background:linear-gradient(135deg,#27272a,#18181b)">GitHub<span class="sub">github.com</span></a>
-    <a class="tile" href="https://browserleaks.com" style="background:linear-gradient(135deg,{accent},#2d361d)">BrowserLeaks<span class="sub">Проверка отпечатка</span></a>
-    <a class="tile" href="https://whoer.net" style="background:linear-gradient(135deg,#0f766e,#115e59)">Whoer<span class="sub">Проверка IP</span></a>
-  </div>
-</body>
-</html>
-"#,
-        profile_name = profile.name,
-        tag = profile.tag,
-        net_label = net_label,
-        accent = accent,
-        accent_hex = accent.trim_start_matches('#'),
-        bg_css = bg_css
-    );
-
-    let speeddial_path = pdir.join("speeddial.html");
-    fs::write(&speeddial_path, speeddial_html)
-        .map_err(|e| format!("Не удалось записать speeddial.html: {e}"))?;
-
-    // 2. Opera GX-inspired userChrome.css for Camoufox chrome UI
+    // 2. Opera GX-inspired userChrome.css + hide duplicate titlebar buttons inside embedded window
     let user_chrome_css = format!(
         r#"/* RocketOne GX Theme */
 :root {{
@@ -510,6 +453,11 @@ pub fn prepare_profile_files(
   background-color: #0b0c0e !important;
 }}
 
+.titlebar-buttonbox-container,
+.titlebar-spacer[type="post-tabs"] {{
+  display: none !important;
+}}
+
 .tabbrowser-tab[selected="true"] .tab-background {{
   border-top: 2px solid var(--rocket-accent) !important;
   border-left: 1px solid color-mix(in srgb, var(--rocket-accent) 45%, transparent) !important;
@@ -526,14 +474,13 @@ pub fn prepare_profile_files(
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 3. user.js: enable custom chrome CSS + route through RocketOne local proxy router
-    let speeddial_url = format!(
-        "file:///{}",
-        speeddial_path.to_string_lossy().replace('\\', "/")
-    );
+    // 3. user.js: enable userChrome.css, unsigned NewTab extension, synced homepage, and local proxy router
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("xpinstall.signatures.required", false);
+user_pref("extensions.autoDisableScopes", 0);
+user_pref("extensions.enabledScopes", 15);
 user_pref("browser.startup.homepage", "{speeddial_url}");
 user_pref("browser.startup.page", 1);
 user_pref("network.proxy.type", 1);

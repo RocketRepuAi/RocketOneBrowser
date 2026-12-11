@@ -4,6 +4,7 @@ mod cloudflare;
 mod config;
 mod gx_control;
 mod proxy_router;
+mod speeddial_server;
 mod window_embed;
 mod zapret;
 
@@ -255,14 +256,15 @@ async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
 
 #[tauri::command]
 async fn update_config(
-    new_config: AppConfig,
+    mut new_config: AppConfig,
     state: State<'_, AppState>,
 ) -> Result<AppConfig, String> {
+    let mut cfg = state.config.lock().await;
+    new_config.speed_dial_tiles = cfg.speed_dial_tiles.clone();
     save_config(&new_config)?;
     state
         .bandwidth
         .set_limit_mbps(new_config.net_limit_enabled, new_config.net_limit_mbps);
-    let mut cfg = state.config.lock().await;
     *cfg = new_config.clone();
     Ok(new_config)
 }
@@ -1153,11 +1155,19 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
         .setup(|app| {
             let _ = setup_tray(app);
             spawn_telemetry_loop(app.handle().clone());
+            speeddial_server::spawn_speeddial_server(app.handle().clone());
             Ok(())
         })
         .on_window_event(|window, event| match event {

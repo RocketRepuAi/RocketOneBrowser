@@ -34,11 +34,75 @@ pub struct BrowserProfile {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SpeedDialTile {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub color: String,
+}
+
+pub fn default_speed_dial_tiles() -> Vec<SpeedDialTile> {
+    vec![
+        SpeedDialTile {
+            id: "yt".into(),
+            title: "YouTube".into(),
+            url: "https://www.youtube.com".into(),
+            color: "#c91e1e".into(),
+        },
+        SpeedDialTile {
+            id: "dc".into(),
+            title: "Discord".into(),
+            url: "https://discord.com/app".into(),
+            color: "#5865f2".into(),
+        },
+        SpeedDialTile {
+            id: "tw".into(),
+            title: "Twitch".into(),
+            url: "https://www.twitch.tv".into(),
+            color: "#7c3aed".into(),
+        },
+        SpeedDialTile {
+            id: "rd".into(),
+            title: "Reddit".into(),
+            url: "https://www.reddit.com".into(),
+            color: "#ea580c".into(),
+        },
+        SpeedDialTile {
+            id: "st".into(),
+            title: "Speedtest".into(),
+            url: "https://www.speedtest.net".into(),
+            color: "#1f2937".into(),
+        },
+        SpeedDialTile {
+            id: "gh".into(),
+            title: "GitHub".into(),
+            url: "https://github.com".into(),
+            color: "#27272a".into(),
+        },
+        SpeedDialTile {
+            id: "bl".into(),
+            title: "BrowserLeaks".into(),
+            url: "https://browserleaks.com".into(),
+            color: "#7a8f52".into(),
+        },
+        SpeedDialTile {
+            id: "wh".into(),
+            title: "Whoer".into(),
+            url: "https://whoer.net".into(),
+            color: "#0f766e".into(),
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     // Theme (Opera GX style, default olive accent #7a8f52)
     pub accent_color: String,
     pub background_preset: String, // "nebula" | "grid" | "obsidian" | "waves" | "custom"
     pub custom_bg_data_url: Option<String>,
+    #[serde(default = "default_speed_dial_tiles")]
+    pub speed_dial_tiles: Vec<SpeedDialTile>,
 
     // GX Control limits
     pub net_limit_enabled: bool,
@@ -70,6 +134,7 @@ impl Default for AppConfig {
             accent_color: "#7a8f52".to_string(),
             background_preset: "nebula".to_string(),
             custom_bg_data_url: None,
+            speed_dial_tiles: default_speed_dial_tiles(),
             net_limit_enabled: false,
             net_limit_mbps: 10.0,
             ram_limit_enabled: false,

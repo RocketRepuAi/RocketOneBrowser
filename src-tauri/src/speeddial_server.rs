@@ -2,18 +2,34 @@ use crate::config::{save_config, SpeedDialTile};
 use crate::AppState;
 use rand::Rng;
 use serde::Deserialize;
+use std::sync::OnceLock;
 use tauri::{AppHandle, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 pub const SPEEDDIAL_PORT: u16 = 47891;
 
+static CSRF_TOKEN: OnceLock<String> = OnceLock::new();
+
+fn csrf_token() -> &'static str {
+    CSRF_TOKEN.get_or_init(|| {
+        let mut rng = rand::thread_rng();
+        let a: u64 = rng.gen();
+        let b: u64 = rng.gen();
+        format!("{a:016x}{b:016x}")
+    })
+}
+
 pub fn speeddial_url() -> String {
     format!("http://127.0.0.1:{SPEEDDIAL_PORT}/")
 }
 
-/// Shared HTML/JS for both `http://127.0.0.1:47891/` (homepage) and the Camoufox NewTab extension.
+/// Hardened Speed Dial HTML/JS:
+/// - Protected against CSRF via per-session X-RocketOne-Token header
+/// - Protected against XSS by using textContent (never innerHTML for user titles)
+/// - Validates tile URLs strictly to http:// or https://
 pub fn speeddial_page_html() -> String {
+    let token = csrf_token();
     format!(
         r##"<!doctype html>
 <html lang="ru">
@@ -113,11 +129,11 @@ pub fn speeddial_page_html() -> String {
       <h3>Добавить сайт на панель</h3>
       <div>
         <label>Название</label>
-        <input id="tileTitle" placeholder="Например: Telegram Web" required />
+        <input id="tileTitle" placeholder="Например: Telegram Web" required maxlength="40" />
       </div>
       <div>
         <label>Адрес (URL)</label>
-        <input id="tileUrl" placeholder="https://web.telegram.org" required />
+        <input id="tileUrl" placeholder="https://web.telegram.org" required maxlength="300" />
       </div>
       <div>
         <label>Цвет плитки</label>
@@ -132,11 +148,20 @@ pub fn speeddial_page_html() -> String {
 
 <script>
 const API = "http://127.0.0.1:{SPEEDDIAL_PORT}";
+const TOKEN = "{token}";
 const COLORS = ["#c91e1e","#5865f2","#7c3aed","#ea580c","#7a8f52","#0f766e","#2563eb","#db2777","#27272a"];
 let selectedColor = "#7a8f52";
 
 function hostOf(u) {{
   try {{ return new URL(u).hostname.replace(/^www\./, ""); }} catch {{ return u; }}
+}}
+
+function safeUrl(u) {{
+  try {{
+    const parsed = new URL(u);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+  }} catch {{}}
+  return "https://www.google.com";
 }}
 
 function applyTheme(state) {{
@@ -171,9 +196,15 @@ function renderTiles(tiles) {{
     wrap.className = "tile-wrap";
     const a = document.createElement("a");
     a.className = "tile";
-    a.href = t.url;
+    a.href = safeUrl(t.url);
     a.style.background = `linear-gradient(135deg, ${{t.color}}, #14171c)`;
-    a.innerHTML = `<span>${{t.title}}</span><span class="sub">${{hostOf(t.url)}}</span>`;
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = t.title;
+    const subSpan = document.createElement("span");
+    subSpan.className = "sub";
+    subSpan.textContent = hostOf(t.url);
+    a.appendChild(titleSpan);
+    a.appendChild(subSpan);
     const del = document.createElement("button");
     del.className = "del-btn";
     del.type = "button";
@@ -181,7 +212,10 @@ function renderTiles(tiles) {{
     del.textContent = "×";
     del.onclick = async (e) => {{
       e.preventDefault(); e.stopPropagation();
-      await fetch(`${{API}}/api/tiles/${{encodeURIComponent(t.id)}}`, {{ method: "DELETE" }});
+      await fetch(`${{API}}/api/tiles/${{encodeURIComponent(t.id)}}`, {{
+        method: "DELETE",
+        headers: {{ "X-RocketOne-Token": TOKEN }}
+      }});
       loadState();
     }};
     wrap.appendChild(a);
@@ -201,7 +235,11 @@ function renderTiles(tiles) {{
 
 async function loadState() {{
   try {{
-    const res = await fetch(`${{API}}/api/state`, {{ cache: "no-store" }});
+    const res = await fetch(`${{API}}/api/state`, {{
+      cache: "no-store",
+      headers: {{ "X-RocketOne-Token": TOKEN }}
+    }});
+    if (!res.ok) return;
     const state = await res.json();
     applyTheme(state);
     renderTiles(state.tiles || []);
@@ -245,7 +283,10 @@ document.getElementById("addForm").onsubmit = async (e) => {{
   if (!title || !url) return;
   await fetch(`${{API}}/api/tiles`, {{
     method: "POST",
-    headers: {{ "Content-Type": "application/json" }},
+    headers: {{
+      "Content-Type": "application/json",
+      "X-RocketOne-Token": TOKEN
+    }},
     body: JSON.stringify({{ title, url, color: selectedColor }})
   }});
   document.getElementById("tileTitle").value = "";
@@ -275,6 +316,8 @@ struct AddTileBody {
 }
 
 pub fn spawn_speeddial_server(app: AppHandle) {
+    // Initialize session CSRF token immediately
+    let _ = csrf_token();
     tauri::async_runtime::spawn(async move {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", SPEEDDIAL_PORT)).await else {
             return;
@@ -288,6 +331,41 @@ pub fn spawn_speeddial_server(app: AppHandle) {
             }
         }
     });
+}
+
+fn has_valid_token(req: &str) -> bool {
+    let expected = csrf_token();
+    for line in req.lines().skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("x-rocketone-token") && v.trim() == expected {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn sanitize_tile_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("file:")
+        || lower.starts_with("vbscript:")
+    {
+        return None;
+    }
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("https://{trimmed}"))
+    }
 }
 
 async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String> {
@@ -319,44 +397,54 @@ async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String
     if method == "GET" && (path == "/" || path == "/speeddial") {
         let html = speeddial_page_html();
         write_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html).await;
-    } else if method == "GET" && path == "/api/state" {
-        let cfg = state.config.lock().await.clone();
-        let body = serde_json::json!({
-            "accentColor": cfg.accent_color,
-            "backgroundPreset": cfg.background_preset,
-            "customBgDataUrl": cfg.custom_bg_data_url,
-            "tiles": cfg.speed_dial_tiles,
-        })
-        .to_string();
-        write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body).await;
-    } else if method == "POST" && path == "/api/tiles" {
-        let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
-        if let Ok(input) = serde_json::from_str::<AddTileBody>(body_str) {
-            let mut url = input.url.trim().to_string();
-            if !url.starts_with("http://") && !url.starts_with("https://") {
-                url = format!("https://{url}");
+    } else if path.starts_with("/api/") {
+        if !has_valid_token(&req) {
+            write_response(&mut stream, "403 Forbidden", "text/plain", "forbidden").await;
+            return Ok(());
+        }
+        if method == "GET" && path == "/api/state" {
+            let cfg = state.config.lock().await.clone();
+            let body = serde_json::json!({
+                "accentColor": cfg.accent_color,
+                "backgroundPreset": cfg.background_preset,
+                "customBgDataUrl": cfg.custom_bg_data_url,
+                "tiles": cfg.speed_dial_tiles,
+            })
+            .to_string();
+            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body).await;
+        } else if method == "POST" && path == "/api/tiles" {
+            let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+            if let Ok(input) = serde_json::from_str::<AddTileBody>(body_str) {
+                let Some(url) = sanitize_tile_url(&input.url) else {
+                    write_response(&mut stream, "400 Bad Request", "text/plain", "invalid url").await;
+                    return Ok(());
+                };
+                let tile = SpeedDialTile {
+                    id: format!("t-{:x}", rand::thread_rng().gen::<u32>()),
+                    title: input.title.trim().chars().take(40).collect(),
+                    url,
+                    color: input.color.unwrap_or_else(|| "#7a8f52".to_string()),
+                };
+                let mut cfg = state.config.lock().await;
+                cfg.speed_dial_tiles.push(tile);
+                let _ = save_config(&cfg);
+                let json =
+                    serde_json::to_string(&cfg.speed_dial_tiles).unwrap_or_else(|_| "[]".into());
+                write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &json)
+                    .await;
+            } else {
+                write_response(&mut stream, "400 Bad Request", "text/plain", "invalid json").await;
             }
-            let tile = SpeedDialTile {
-                id: format!("t-{:x}", rand::thread_rng().gen::<u32>()),
-                title: input.title.trim().to_string(),
-                url,
-                color: input.color.unwrap_or_else(|| "#7a8f52".to_string()),
-            };
+        } else if method == "DELETE" && path.starts_with("/api/tiles/") {
+            let tile_id = path.trim_start_matches("/api/tiles/");
             let mut cfg = state.config.lock().await;
-            cfg.speed_dial_tiles.push(tile);
+            cfg.speed_dial_tiles.retain(|t| t.id != tile_id);
             let _ = save_config(&cfg);
             let json = serde_json::to_string(&cfg.speed_dial_tiles).unwrap_or_else(|_| "[]".into());
             write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &json).await;
         } else {
-            write_response(&mut stream, "400 Bad Request", "text/plain", "invalid json").await;
+            write_response(&mut stream, "404 Not Found", "text/plain", "not found").await;
         }
-    } else if method == "DELETE" && path.starts_with("/api/tiles/") {
-        let tile_id = path.trim_start_matches("/api/tiles/");
-        let mut cfg = state.config.lock().await;
-        cfg.speed_dial_tiles.retain(|t| t.id != tile_id);
-        let _ = save_config(&cfg);
-        let json = serde_json::to_string(&cfg.speed_dial_tiles).unwrap_or_else(|_| "[]".into());
-        write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &json).await;
     } else {
         write_response(&mut stream, "404 Not Found", "text/plain", "not found").await;
     }
@@ -365,8 +453,9 @@ async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String
 }
 
 async fn write_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
+    let origin = format!("http://127.0.0.1:{SPEEDDIAL_PORT}");
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-RocketOne-Token\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes()).await;

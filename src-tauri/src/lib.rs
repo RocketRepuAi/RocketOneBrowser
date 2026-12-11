@@ -443,7 +443,9 @@ async fn launch_profile(
     let cfg = state.config.lock().await.clone();
 
     let upstream = match profile.network_mode.as_str() {
-        "zapretone" => UpstreamMode::ZapretOne,
+        "zapretone" => UpstreamMode::ZapretOne {
+            use_warp_socks: cfg.cloudflare_mode == "proxy",
+        },
         "custom" => UpstreamMode::Custom(profile.custom_proxy.clone()),
         _ => UpstreamMode::Direct,
     };
@@ -1077,15 +1079,21 @@ async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Resul
 
 fn spawn_telemetry_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut sys = System::new_all();
+        let sys_shared = Arc::new(std::sync::Mutex::new(System::new_all()));
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(2500)).await;
             let Some(state) = app.try_state::<AppState>() else {
                 continue;
             };
 
+            let sys_clone = sys_shared.clone();
             let (ram_used_gb, total_system_ram_gb, cpu_usage_percent) =
-                gx_control::sample_camoufox_resources(&mut sys);
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = sys_clone.lock().unwrap();
+                    gx_control::sample_camoufox_resources(&mut guard)
+                })
+                .await
+                .unwrap_or((0.0, 16.0, 0.0));
 
             // Only prune a profile when its embedded HWND is actually gone
             // (never prune just because the initial camoufox launcher process re-execed!)

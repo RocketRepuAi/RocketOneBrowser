@@ -474,7 +474,7 @@ pub fn prepare_profile_files(
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 3. user.js: enable userChrome.css, unsigned NewTab extension, synced homepage, and local proxy router
+    // 3. user.js: enable userChrome.css, synced homepage, local proxy router, and WebRTC/DNS leak protection
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
@@ -490,8 +490,10 @@ user_pref("network.proxy.http_port", {local_proxy_port});
 user_pref("network.proxy.ssl", "127.0.0.1");
 user_pref("network.proxy.ssl_port", {local_proxy_port});
 user_pref("network.proxy.share_proxy_settings", true);
+user_pref("network.proxy.socks_remote_dns", true);
 user_pref("network.proxy.no_proxies_on", "localhost, 127.0.0.1");
 user_pref("media.peerconnection.ice.proxy_only_if_behind_proxy", true);
+user_pref("media.peerconnection.ice.default_address_only", true);
 user_pref("browser.shell.checkDefaultBrowser", false);
 "#
     );
@@ -502,7 +504,8 @@ user_pref("browser.shell.checkDefaultBrowser", false);
 }
 
 /// Installs Firefox AutoConfig (`defaults/pref/autoconfig.js` + `rocketone.cfg`) in the Camoufox
-/// install folder so clicking `+` or pressing Ctrl+T ALWAYS opens our synced RocketOne Speed Dial.
+/// install folder so clicking `+` or pressing Ctrl+T opens our synced RocketOne Speed Dial
+/// AND clears `http://127.0.0.1:47891/` from the address bar automatically (`gInitialPages`).
 fn install_camoufox_autoconfig(exe_path: &Path, speeddial_url: &str) {
     let Some(install_dir) = exe_path.parent() else {
         return;
@@ -517,8 +520,9 @@ pref("general.config.sandbox_enabled", false);
 "#;
     let _ = fs::write(pref_dir.join("autoconfig.js"), autoconfig_js);
 
+    let url_no_slash = speeddial_url.trim_end_matches('/');
     let rocketone_cfg = format!(
-        r#"// RocketOne AutoConfig — override New Tab (+) to synced RocketOne Speed Dial
+        r#"// RocketOne AutoConfig — override New Tab (+) and hide localhost URL in address bar
 try {{
   const {{ AboutNewTab }} = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
   AboutNewTab.newTabURL = "{speeddial_url}";
@@ -528,6 +532,23 @@ try {{
     AboutNewTab.newTabURL = "{speeddial_url}";
   }} catch (e2) {{}}
 }}
+
+try {{
+  Services.obs.addObserver(function(subject) {{
+    try {{
+      subject.addEventListener("DOMContentLoaded", function() {{
+        if (subject.gInitialPages && Array.isArray(subject.gInitialPages)) {{
+          if (!subject.gInitialPages.includes("{speeddial_url}")) {{
+            subject.gInitialPages.push("{speeddial_url}");
+          }}
+          if (!subject.gInitialPages.includes("{url_no_slash}")) {{
+            subject.gInitialPages.push("{url_no_slash}");
+          }}
+        }}
+      }}, {{ once: true }});
+    }} catch (e) {{}}
+  }}, "chrome-document-global-created");
+}} catch (e) {{}}
 "#
     );
     let _ = fs::write(install_dir.join("rocketone.cfg"), rocketone_cfg);

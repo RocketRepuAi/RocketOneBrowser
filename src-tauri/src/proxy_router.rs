@@ -45,7 +45,7 @@ impl BandwidthController {
 #[derive(Debug, Clone)]
 pub enum UpstreamMode {
     Direct,
-    ZapretOne,
+    ZapretOne { use_warp_socks: bool },
     Custom(String),
 }
 
@@ -184,13 +184,13 @@ async fn connect_upstream(
         UpstreamMode::Direct => TcpStream::connect((host, port))
             .await
             .map_err(|e| e.to_string()),
-        UpstreamMode::ZapretOne => {
-            // If Cloudflare WARP SOCKS5 proxy is listening on 127.0.0.1:40000, use it;
-            // otherwise connect directly (system-level Zapret + WARP tunnel handles it).
-            if let Ok(stream) =
-                connect_via_socks5("127.0.0.1", 40000, None, None, host, port).await
-            {
-                return Ok(stream);
+        UpstreamMode::ZapretOne { use_warp_socks } => {
+            if *use_warp_socks {
+                if let Ok(stream) =
+                    connect_via_socks5("127.0.0.1", 40000, None, None, host, port).await
+                {
+                    return Ok(stream);
+                }
             }
             TcpStream::connect((host, port))
                 .await

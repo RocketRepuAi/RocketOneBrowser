@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Gauge,
   Layers,
+  Minus,
   Palette,
   Rocket,
   Shield,
+  Square,
   Terminal,
   X,
 } from "lucide-react";
@@ -349,9 +352,18 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0c0e] text-zinc-100 overflow-hidden border-t-2 border-[var(--accent)]">
-      {/* Slim Top Tab & Status Bar (Opera GX style) */}
-      <header className="h-10 bg-[#090a0c] border-b border-zinc-800/80 px-3 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
+      {/* Unified Chrome/Opera GX-style Draggable Top Tab & Window Bar */}
+      <header
+        data-tauri-drag-region
+        onDoubleClick={() => {
+          if (isTauri()) getCurrentWindow().toggleMaximize().catch(() => {});
+        }}
+        className="h-10 bg-[#090a0c] border-b border-zinc-800/80 pl-3 pr-1 flex items-center justify-between gap-3 shrink-0"
+      >
+        <div
+          data-tauri-drag-region
+          className="flex items-center gap-2 min-w-0 overflow-x-auto flex-1 h-full"
+        >
           <button
             onClick={() => {
               setActiveBrowserId(null);
@@ -412,16 +424,15 @@ export function App() {
           )}
         </div>
 
-        <div className="flex items-center gap-3 text-[11px] shrink-0">
-          <span className="text-zinc-400">
+        <div className="flex items-center gap-2.5 text-[11px] shrink-0">
+          <span className="text-zinc-400 hidden sm:inline">
             RAM: <b className="text-zinc-200 font-mono">{telemetry.ramUsedGb.toFixed(2)} ГБ</b>
           </span>
-          <span className="text-zinc-700">|</span>
-          <span className="text-zinc-400">
+          <span className="text-zinc-700 hidden sm:inline">|</span>
+          <span className="text-zinc-400 hidden sm:inline">
             Профилей:{" "}
             <b className="text-zinc-200 font-mono">{runningIds.length}</b>
           </span>
-          <span className="text-zinc-700">|</span>
           <button
             onClick={() =>
               isZapretConnected ? handleDisconnectZapret() : handleConnectZapret()
@@ -439,6 +450,34 @@ export function App() {
             />
             {isZapretConnected ? "ZapretOne ВКЛ" : "ZapretOne ВЫКЛ"}
           </button>
+
+          {/* Integrated Chrome/Opera GX Window Controls */}
+          <div className="flex items-center ml-1 pl-1.5 border-l border-zinc-800/80">
+            <button
+              type="button"
+              onClick={() => isTauri() && getCurrentWindow().minimize().catch(() => {})}
+              className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+              title="Свернуть"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => isTauri() && getCurrentWindow().toggleMaximize().catch(() => {})}
+              className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+              title="Развернуть"
+            >
+              <Square className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => isTauri() && getCurrentWindow().close().catch(() => {})}
+              className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-red-600/85 transition cursor-pointer"
+              title="Закрыть"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </header>
 

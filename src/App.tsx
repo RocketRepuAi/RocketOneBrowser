@@ -464,10 +464,6 @@ export function App() {
 
         <div className="flex items-center gap-2.5 text-[11px] shrink-0">
           <span className="text-zinc-400 hidden sm:inline">
-            RAM: <b className="text-zinc-200 font-mono">{telemetry.ramUsedGb.toFixed(2)} ГБ</b>
-          </span>
-          <span className="text-zinc-700 hidden sm:inline">|</span>
-          <span className="text-zinc-400 hidden sm:inline">
             Профилей:{" "}
             <b className="text-zinc-200 font-mono">{runningIds.length}</b>
           </span>

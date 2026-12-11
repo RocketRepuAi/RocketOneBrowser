@@ -1083,12 +1083,13 @@ async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Resul
         let inst = installer_path.to_string_lossy().replace('\'', "''");
         let exe_escaped = current_exe.replace('\'', "''");
 
-        // Run NSIS installer completely silently (/S) in the background, delete temp setup,
-        // and relaunch RocketOne automatically — zero Uninstall/Install wizard popups!
+        // Run NSIS installer completely silently (/S) in the background, flush Windows icon cache,
+        // delete temp setup, and relaunch RocketOne automatically — zero wizard popups!
         let ps_script = format!(
             "Start-Sleep -Milliseconds 800; \
              Start-Process -FilePath '{inst}' -ArgumentList '/S' -Wait -WindowStyle Hidden; \
              Remove-Item -LiteralPath '{inst}' -Force -ErrorAction SilentlyContinue; \
+             Start-Process -FilePath 'ie4uinit.exe' -ArgumentList '-show' -WindowStyle Hidden -ErrorAction SilentlyContinue; \
              Start-Sleep -Milliseconds 400; \
              if (Test-Path '{exe_escaped}') {{ Start-Process -FilePath '{exe_escaped}' }}"
         );

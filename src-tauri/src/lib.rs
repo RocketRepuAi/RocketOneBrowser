@@ -1,0 +1,1088 @@
+mod app_updater;
+mod camoufox;
+mod cloudflare;
+mod config;
+mod gx_control;
+mod proxy_router;
+mod zapret;
+
+use app_updater::AppReleaseInfo;
+use camoufox::CamoufoxReleaseInfo;
+use chrono::Local;
+use cloudflare::WarpStatus;
+use config::{
+    load_config, load_profiles, profile_data_dir, save_config, save_profiles, AppConfig,
+    BrowserProfile,
+};
+use gx_control::GxTelemetry;
+use proxy_router::{BandwidthController, ProfileProxyHandle, UpstreamMode};
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use sysinfo::System;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tokio::sync::Mutex;
+use zapret::ZapretReleaseInfo;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ConnectionPhase {
+    Disconnected,
+    StartingZapret,
+    ConnectingCloudflare,
+    Probing,
+    Connected,
+    Disconnecting,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub timestamp: String,
+    pub level: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentStatus {
+    pub camoufox_installed: bool,
+    pub camoufox_version: Option<String>,
+    pub zapret_installed: bool,
+    pub cloudflare_installed: bool,
+    pub zapret_version: Option<String>,
+    pub strategies: Vec<String>,
+    pub warp_status: WarpStatus,
+    pub has_backup: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZapretStatusSnapshot {
+    pub phase: ConnectionPhase,
+    pub active_strategy: Option<String>,
+    pub latency_ms: Option<u64>,
+    pub error_message: Option<String>,
+    pub warp_status: WarpStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    pub strategy: String,
+    pub success: bool,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeProgressPayload {
+    pub current_index: usize,
+    pub total: usize,
+    pub current_strategy: String,
+    pub results: Vec<ProbeResult>,
+}
+
+pub struct RunningProfile {
+    pub child: Child,
+    pub proxy: ProfileProxyHandle,
+}
+
+pub struct AppState {
+    pub config: Mutex<AppConfig>,
+    pub profiles: Mutex<Vec<BrowserProfile>>,
+    pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
+    pub zapret_child: Mutex<Option<Child>>,
+    pub zapret_status: Mutex<ZapretStatusSnapshot>,
+    pub logs: Mutex<Vec<LogEntry>>,
+    pub cancel_probe: Arc<AtomicBool>,
+    pub bandwidth: Arc<BandwidthController>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        let cfg = load_config();
+        let profiles = load_profiles();
+        let bw = Arc::new(BandwidthController::new());
+        bw.set_limit_mbps(cfg.net_limit_enabled, cfg.net_limit_mbps);
+
+        Self {
+            config: Mutex::new(cfg),
+            profiles: Mutex::new(profiles),
+            running_profiles: Mutex::new(HashMap::new()),
+            zapret_child: Mutex::new(None),
+            zapret_status: Mutex::new(ZapretStatusSnapshot {
+                phase: ConnectionPhase::Disconnected,
+                active_strategy: None,
+                latency_ms: None,
+                error_message: None,
+                warp_status: cloudflare::get_status(),
+            }),
+            logs: Mutex::new(Vec::new()),
+            cancel_probe: Arc::new(AtomicBool::new(false)),
+            bandwidth: bw,
+        }
+    }
+}
+
+async fn push_log(app: &AppHandle, state: &AppState, level: &str, message: impl Into<String>) {
+    let entry = LogEntry {
+        timestamp: Local::now().format("%H:%M:%S").to_string(),
+        level: level.to_string(),
+        message: message.into(),
+    };
+    {
+        let mut logs = state.logs.lock().await;
+        logs.push(entry.clone());
+        if logs.len() > 300 {
+            let excess = logs.len() - 300;
+            logs.drain(0..excess);
+        }
+    }
+    let _ = app.emit("log-entry", &entry);
+}
+
+async fn emit_zapret_status(app: &AppHandle, state: &AppState) {
+    let snap = state.zapret_status.lock().await.clone();
+    let _ = app.emit("zapret-status-changed", &snap);
+}
+
+async fn emit_running_profiles(app: &AppHandle, state: &AppState) {
+    let ids: Vec<String> = state.running_profiles.lock().await.keys().cloned().collect();
+    let _ = app.emit("running-profiles-changed", &ids);
+}
+
+async fn stop_zapret_internal(state: &AppState) {
+    let mut guard = state.zapret_child.lock().await;
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    drop(guard);
+    zapret::kill_stray_winws();
+}
+
+async fn stop_all_profiles_internal(state: &AppState) {
+    let mut running = state.running_profiles.lock().await;
+    for (_, mut rp) in running.drain() {
+        rp.proxy.stop();
+        let _ = rp.child.kill();
+        let _ = rp.child.wait();
+    }
+}
+
+async fn measure_connectivity(test_url: &str) -> Result<u64, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .user_agent("RocketOne/0.1")
+        .build()
+        .map_err(|e| format!("HTTP error: {e}"))?;
+
+    let started = Instant::now();
+    let resp = client
+        .get(test_url)
+        .send()
+        .await
+        .map_err(|e| format!("Нет ответа от {test_url}: {e}"))?;
+    let elapsed = started.elapsed().as_millis() as u64;
+    if resp.status().as_u16() < 500 {
+        Ok(elapsed)
+    } else {
+        Err(format!("Сервер вернул статус {}", resp.status()))
+    }
+}
+
+async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    while Instant::now() < deadline {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Отменено пользователем".to_string());
+        }
+        match cloudflare::get_status() {
+            WarpStatus::Connected => return Ok(()),
+            WarpStatus::NotInstalled => {
+                return Err("Cloudflare One Client не установлен".to_string());
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    Err("Таймаут подключения Cloudflare One Client".to_string())
+}
+
+// ==================== Config & Environment ====================
+
+#[tauri::command]
+async fn get_config(state: State<'_, AppState>) -> Result<AppConfig, String> {
+    Ok(state.config.lock().await.clone())
+}
+
+#[tauri::command]
+async fn update_config(
+    new_config: AppConfig,
+    state: State<'_, AppState>,
+) -> Result<AppConfig, String> {
+    save_config(&new_config)?;
+    state
+        .bandwidth
+        .set_limit_mbps(new_config.net_limit_enabled, new_config.net_limit_mbps);
+    let mut cfg = state.config.lock().await;
+    *cfg = new_config.clone();
+    Ok(new_config)
+}
+
+#[tauri::command]
+async fn get_environment_status(state: State<'_, AppState>) -> Result<EnvironmentStatus, String> {
+    let cfg = state.config.lock().await.clone();
+    Ok(EnvironmentStatus {
+        camoufox_installed: camoufox::is_camoufox_installed(),
+        camoufox_version: cfg.installed_camoufox_version,
+        zapret_installed: zapret::is_zapret_installed(),
+        cloudflare_installed: cloudflare::is_cloudflare_installed(),
+        zapret_version: cfg.installed_zapret_version,
+        strategies: zapret::list_strategies(),
+        warp_status: cloudflare::get_status(),
+        has_backup: zapret::has_backup(),
+    })
+}
+
+#[tauri::command]
+async fn get_logs(state: State<'_, AppState>) -> Result<Vec<LogEntry>, String> {
+    Ok(state.logs.lock().await.clone())
+}
+
+#[tauri::command]
+async fn clear_logs(state: State<'_, AppState>) -> Result<(), String> {
+    state.logs.lock().await.clear();
+    Ok(())
+}
+
+// ==================== Profiles & Camoufox ====================
+
+#[tauri::command]
+async fn get_profiles(state: State<'_, AppState>) -> Result<Vec<BrowserProfile>, String> {
+    Ok(state.profiles.lock().await.clone())
+}
+
+#[tauri::command]
+async fn get_running_profiles(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(state.running_profiles.lock().await.keys().cloned().collect())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateProfileInput {
+    name: String,
+    tag: String,
+    tag_color: String,
+    network_mode: String,
+    custom_proxy: String,
+    os_preset: String,
+    notes: String,
+}
+
+#[tauri::command]
+async fn create_profile(
+    input: CreateProfileInput,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BrowserProfile, String> {
+    let id = format!("prof-{:x}", rand::thread_rng().gen::<u64>());
+    let profile = BrowserProfile {
+        id,
+        name: if input.name.trim().is_empty() {
+            "Новый профиль".to_string()
+        } else {
+            input.name.trim().to_string()
+        },
+        tag: if input.tag.trim().is_empty() {
+            "Профиль".to_string()
+        } else {
+            input.tag.trim().to_string()
+        },
+        tag_color: input.tag_color,
+        network_mode: input.network_mode,
+        custom_proxy: input.custom_proxy.trim().to_string(),
+        notes: input.notes.trim().to_string(),
+        created_at: Local::now().format("%d.%m.%Y").to_string(),
+        fingerprint: camoufox::generate_fingerprint(&input.os_preset),
+    };
+
+    let mut list = state.profiles.lock().await;
+    list.push(profile.clone());
+    save_profiles(&list)?;
+    drop(list);
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("Создан профиль «{}» ({})", profile.name, profile.fingerprint.os_preset),
+    )
+    .await;
+    Ok(profile)
+}
+
+#[tauri::command]
+async fn update_profile(
+    profile: BrowserProfile,
+    state: State<'_, AppState>,
+) -> Result<BrowserProfile, String> {
+    let mut list = state.profiles.lock().await;
+    if let Some(existing) = list.iter_mut().find(|p| p.id == profile.id) {
+        *existing = profile.clone();
+    } else {
+        return Err("Профиль не найден".to_string());
+    }
+    save_profiles(&list)?;
+    Ok(profile)
+}
+
+#[tauri::command]
+async fn regenerate_profile_fingerprint(
+    profile_id: String,
+    os_preset: String,
+    state: State<'_, AppState>,
+) -> Result<BrowserProfile, String> {
+    let mut list = state.profiles.lock().await;
+    let target = list
+        .iter_mut()
+        .find(|p| p.id == profile_id)
+        .ok_or_else(|| "Профиль не найден".to_string())?;
+    target.fingerprint = camoufox::generate_fingerprint(&os_preset);
+    let updated = target.clone();
+    save_profiles(&list)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn delete_profile(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    // Stop if running
+    if let Some(mut rp) = state.running_profiles.lock().await.remove(&profile_id) {
+        rp.proxy.stop();
+        let _ = rp.child.kill();
+        let _ = rp.child.wait();
+    }
+    emit_running_profiles(&app, &state).await;
+
+    let mut list = state.profiles.lock().await;
+    list.retain(|p| p.id != profile_id);
+    save_profiles(&list)?;
+    drop(list);
+
+    let dir = profile_data_dir(&profile_id);
+    if dir.exists() {
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    push_log(&app, &state, "info", format!("Профиль {profile_id} удалён")).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn launch_profile(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if state.running_profiles.lock().await.contains_key(&profile_id) {
+        return Err("Этот профиль уже запущен".to_string());
+    }
+
+    let profile = state
+        .profiles
+        .lock()
+        .await
+        .iter()
+        .find(|p| p.id == profile_id)
+        .cloned()
+        .ok_or_else(|| "Профиль не найден".to_string())?;
+
+    let cfg = state.config.lock().await.clone();
+
+    let upstream = match profile.network_mode.as_str() {
+        "zapretone" => UpstreamMode::ZapretOne,
+        "custom" => UpstreamMode::Custom(profile.custom_proxy.clone()),
+        _ => UpstreamMode::Direct,
+    };
+
+    let proxy = proxy_router::start_profile_proxy(upstream, state.bandwidth.clone()).await?;
+    let proxy_port = proxy.port;
+
+    let child = match camoufox::launch_camoufox_profile(&profile, &cfg, proxy_port) {
+        Ok(c) => c,
+        Err(err) => {
+            let mut p = proxy;
+            p.stop();
+            push_log(&app, &state, "error", &err).await;
+            return Err(err);
+        }
+    };
+
+    let pid = child.id();
+    let _ = gx_control::apply_process_limits(
+        pid,
+        cfg.ram_limit_enabled,
+        cfg.ram_limit_gb,
+        cfg.ram_hard_limit,
+        cfg.cpu_limit_enabled,
+        cfg.cpu_limit_percent,
+    );
+
+    state
+        .running_profiles
+        .lock()
+        .await
+        .insert(profile_id.clone(), RunningProfile { child, proxy });
+
+    emit_running_profiles(&app, &state).await;
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!(
+            "Запущен профиль «{}» (PID {}, прокси-порт {})",
+            profile.name, pid, proxy_port
+        ),
+    )
+    .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_profile(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(mut rp) = state.running_profiles.lock().await.remove(&profile_id) {
+        rp.proxy.stop();
+        let _ = rp.child.kill();
+        let _ = rp.child.wait();
+    }
+    emit_running_profiles(&app, &state).await;
+    push_log(&app, &state, "info", "Окно профиля остановлено").await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_camoufox_update(state: State<'_, AppState>) -> Result<CamoufoxReleaseInfo, String> {
+    let installed = state.config.lock().await.installed_camoufox_version.clone();
+    camoufox::fetch_latest_camoufox_release(installed).await
+}
+
+#[tauri::command]
+async fn install_or_update_camoufox(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CamoufoxReleaseInfo, String> {
+    stop_all_profiles_internal(&state).await;
+    emit_running_profiles(&app, &state).await;
+
+    push_log(&app, &state, "info", "Проверка последнего релиза Camoufox...").await;
+    let installed = state.config.lock().await.installed_camoufox_version.clone();
+    let release = camoufox::fetch_latest_camoufox_release(installed).await?;
+    let zip_url = release
+        .zip_url
+        .clone()
+        .ok_or_else(|| "Не найден Windows x64 архив Camoufox в последнем релизе".to_string())?;
+
+    push_log(
+        &app,
+        &state,
+        "info",
+        format!("Скачивание Camoufox {}...", release.tag_name),
+    )
+    .await;
+
+    let app_handle = app.clone();
+    camoufox::download_and_install_camoufox(&zip_url, move |progress| {
+        let _ = app_handle.emit("camoufox-download-progress", &progress);
+    })
+    .await?;
+
+    {
+        let mut cfg = state.config.lock().await;
+        cfg.installed_camoufox_version = Some(release.tag_name.clone());
+        let _ = save_config(&cfg);
+    }
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("Camoufox {} установлен!", release.tag_name),
+    )
+    .await;
+
+    Ok(CamoufoxReleaseInfo {
+        installed_version: Some(release.tag_name.clone()),
+        update_available: false,
+        ..release
+    })
+}
+
+// ==================== ZapretOne Integration ====================
+
+#[tauri::command]
+async fn get_zapret_status(state: State<'_, AppState>) -> Result<ZapretStatusSnapshot, String> {
+    let mut snap = state.zapret_status.lock().await;
+    snap.warp_status = cloudflare::get_status();
+    Ok(snap.clone())
+}
+
+#[tauri::command]
+async fn connect_zapret(
+    strategy: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ZapretStatusSnapshot, String> {
+    state.cancel_probe.store(false, Ordering::Relaxed);
+
+    if !zapret::is_zapret_installed() {
+        return Err("Zapret не установлен. Скачайте его в мастере настройки.".to_string());
+    }
+    if !cloudflare::is_cloudflare_installed() {
+        return Err("Cloudflare One Client не установлен.".to_string());
+    }
+
+    let mut cfg = state.config.lock().await.clone();
+    let available = zapret::list_strategies();
+    let chosen = strategy
+        .or_else(|| cfg.selected_strategy.clone())
+        .or_else(|| available.first().cloned())
+        .ok_or_else(|| "Не найдено стратегий (.bat) в папке zapret".to_string())?;
+
+    cfg.selected_strategy = Some(chosen.clone());
+    let _ = save_config(&cfg);
+    *state.config.lock().await = cfg.clone();
+
+    {
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::StartingZapret;
+        s.active_strategy = Some(chosen.clone());
+        s.error_message = None;
+        s.latency_ms = None;
+    }
+    emit_zapret_status(&app, &state).await;
+    push_log(&app, &state, "info", format!("Запуск Zapret ({chosen})...")).await;
+
+    stop_zapret_internal(&state).await;
+    match zapret::start_zapret_process(&chosen, &cfg) {
+        Ok(child) => *state.zapret_child.lock().await = Some(child),
+        Err(err) => {
+            push_log(&app, &state, "error", &err).await;
+            let mut s = state.zapret_status.lock().await;
+            s.phase = ConnectionPhase::Error;
+            s.error_message = Some(err.clone());
+            emit_zapret_status(&app, &state).await;
+            return Err(err);
+        }
+    }
+
+    tokio::time::sleep(Duration::from_millis(1400)).await;
+
+    {
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::ConnectingCloudflare;
+    }
+    emit_zapret_status(&app, &state).await;
+
+    let _ = cloudflare::ensure_registered();
+    let _ = cloudflare::set_mode(&cfg.cloudflare_mode);
+
+    if let Err(err) = cloudflare::connect() {
+        stop_zapret_internal(&state).await;
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Error;
+        s.error_message = Some(err.clone());
+        emit_zapret_status(&app, &state).await;
+        return Err(err);
+    }
+
+    if let Err(err) = wait_for_warp_connected(15, &state.cancel_probe).await {
+        let _ = cloudflare::disconnect();
+        stop_zapret_internal(&state).await;
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Error;
+        s.error_message = Some(err.clone());
+        s.warp_status = cloudflare::get_status();
+        emit_zapret_status(&app, &state).await;
+        return Err(err);
+    }
+
+    let latency = measure_connectivity(&cfg.test_url).await.ok();
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("ZapretOne активен: {chosen}"),
+    )
+    .await;
+
+    let snap = {
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Connected;
+        s.active_strategy = Some(chosen);
+        s.latency_ms = latency;
+        s.error_message = None;
+        s.warp_status = WarpStatus::Connected;
+        s.clone()
+    };
+    emit_zapret_status(&app, &state).await;
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn disconnect_zapret(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ZapretStatusSnapshot, String> {
+    state.cancel_probe.store(true, Ordering::Relaxed);
+    {
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Disconnecting;
+    }
+    emit_zapret_status(&app, &state).await;
+
+    if cloudflare::is_cloudflare_installed() {
+        let _ = cloudflare::disconnect();
+        tokio::time::sleep(Duration::from_millis(450)).await;
+    }
+    stop_zapret_internal(&state).await;
+
+    let snap = {
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Disconnected;
+        s.active_strategy = None;
+        s.latency_ms = None;
+        s.error_message = None;
+        s.warp_status = cloudflare::get_status();
+        s.clone()
+    };
+    emit_zapret_status(&app, &state).await;
+    push_log(&app, &state, "info", "ZapretOne отключён").await;
+    Ok(snap)
+}
+
+#[tauri::command]
+async fn cancel_probe(state: State<'_, AppState>) -> Result<(), String> {
+    state.cancel_probe.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[tauri::command]
+async fn auto_probe_strategies(
+    stop_on_first: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<ProbeResult>, String> {
+    state.cancel_probe.store(false, Ordering::Relaxed);
+    if !zapret::is_zapret_installed() || !cloudflare::is_cloudflare_installed() {
+        return Err("Сначала установите Zapret и Cloudflare One Client".to_string());
+    }
+    let strategies = zapret::list_strategies();
+    if strategies.is_empty() {
+        return Err("Список стратегий пуст".to_string());
+    }
+
+    let mut cfg = state.config.lock().await.clone();
+    {
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Probing;
+        s.error_message = None;
+    }
+    emit_zapret_status(&app, &state).await;
+
+    let _ = cloudflare::ensure_registered();
+    let _ = cloudflare::set_mode(&cfg.cloudflare_mode);
+
+    let mut results = Vec::new();
+    let total = strategies.len();
+
+    for (idx, strat) in strategies.iter().enumerate() {
+        if state.cancel_probe.load(Ordering::Relaxed) {
+            break;
+        }
+        let _ = app.emit(
+            "probe-progress",
+            &ProbeProgressPayload {
+                current_index: idx + 1,
+                total,
+                current_strategy: strat.clone(),
+                results: results.clone(),
+            },
+        );
+
+        let _ = cloudflare::disconnect();
+        stop_zapret_internal(&state).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+
+        let Ok(child) = zapret::start_zapret_process(strat, &cfg) else {
+            results.push(ProbeResult {
+                strategy: strat.clone(),
+                success: false,
+                latency_ms: None,
+                error: Some("Ошибка запуска winws".to_string()),
+            });
+            continue;
+        };
+        *state.zapret_child.lock().await = Some(child);
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+
+        let _ = cloudflare::connect();
+        let probe = match wait_for_warp_connected(9, &state.cancel_probe).await {
+            Ok(()) => match measure_connectivity(&cfg.test_url).await {
+                Ok(ms) => ProbeResult {
+                    strategy: strat.clone(),
+                    success: true,
+                    latency_ms: Some(ms),
+                    error: None,
+                },
+                Err(err) => ProbeResult {
+                    strategy: strat.clone(),
+                    success: false,
+                    latency_ms: None,
+                    error: Some(err),
+                },
+            },
+            Err(err) => ProbeResult {
+                strategy: strat.clone(),
+                success: false,
+                latency_ms: None,
+                error: Some(err),
+            },
+        };
+
+        let ok = probe.success;
+        let ms = probe.latency_ms;
+        results.push(probe);
+
+        if ok && stop_on_first {
+            cfg.selected_strategy = Some(strat.clone());
+            let _ = save_config(&cfg);
+            *state.config.lock().await = cfg.clone();
+
+            let mut s = state.zapret_status.lock().await;
+            s.phase = ConnectionPhase::Connected;
+            s.active_strategy = Some(strat.clone());
+            s.latency_ms = ms;
+            s.warp_status = WarpStatus::Connected;
+            drop(s);
+            emit_zapret_status(&app, &state).await;
+            return Ok(results);
+        }
+    }
+
+    let _ = cloudflare::disconnect();
+    stop_zapret_internal(&state).await;
+    {
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Disconnected;
+        s.active_strategy = None;
+        s.warp_status = cloudflare::get_status();
+    }
+    emit_zapret_status(&app, &state).await;
+    Ok(results)
+}
+
+#[tauri::command]
+async fn check_zapret_update(state: State<'_, AppState>) -> Result<ZapretReleaseInfo, String> {
+    let installed = state.config.lock().await.installed_zapret_version.clone();
+    zapret::fetch_latest_release(installed).await
+}
+
+#[tauri::command]
+async fn install_or_update_zapret(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ZapretReleaseInfo, String> {
+    let installed = state.config.lock().await.installed_zapret_version.clone();
+    let release = zapret::fetch_latest_release(installed).await?;
+    let zip_url = release
+        .zip_url
+        .clone()
+        .ok_or_else(|| "ZIP-архив Zapret не найден".to_string())?;
+
+    stop_zapret_internal(&state).await;
+    let app_handle = app.clone();
+    zapret::download_and_install_zapret(&zip_url, move |pct| {
+        let _ = app_handle.emit("zapret-download-progress", pct);
+    })
+    .await?;
+
+    {
+        let mut cfg = state.config.lock().await;
+        cfg.installed_zapret_version = Some(release.tag_name.clone());
+        if cfg.selected_strategy.is_none() {
+            cfg.selected_strategy = zapret::list_strategies().first().cloned();
+        }
+        let _ = save_config(&cfg);
+    }
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("Zapret {} установлен!", release.tag_name),
+    )
+    .await;
+
+    Ok(ZapretReleaseInfo {
+        installed_version: Some(release.tag_name.clone()),
+        update_available: false,
+        has_backup: zapret::has_backup(),
+        ..release
+    })
+}
+
+#[tauri::command]
+async fn rollback_zapret_version(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let _ = cloudflare::disconnect();
+    stop_zapret_internal(&state).await;
+    zapret::rollback_zapret()?;
+    push_log(&app, &state, "success", "Выполнен откат Zapret").await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn install_cloudflare(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let res = cloudflare::install_cloudflare_client().await;
+    if let Ok(msg) = &res {
+        push_log(&app, &state, "success", msg).await;
+        let _ = cloudflare::ensure_registered();
+        let _ = cloudflare::set_mode("warp");
+    }
+    res
+}
+
+// ==================== App Self-Updater ====================
+
+#[tauri::command]
+async fn get_app_version() -> String {
+    app_updater::CURRENT_VERSION.to_string()
+}
+
+#[tauri::command]
+async fn check_app_update() -> Result<AppReleaseInfo, String> {
+    app_updater::fetch_latest_app_release().await
+}
+
+#[tauri::command]
+async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let release = app_updater::fetch_latest_app_release().await?;
+    let installer_url = release
+        .installer_url
+        .ok_or_else(|| "В релизе RocketOne не найден установщик".to_string())?;
+
+    let app_handle = app.clone();
+    let installer_path = app_updater::download_app_installer(&installer_url, move |pct| {
+        let _ = app_handle.emit("app-download-progress", pct);
+    })
+    .await?;
+
+    stop_all_profiles_internal(&state).await;
+    if cloudflare::is_cloudflare_installed() {
+        let _ = cloudflare::disconnect();
+    }
+    stop_zapret_internal(&state).await;
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new(&installer_path)
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить установщик: {e}"))?;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = installer_path;
+        Err("Самообновление поддерживается только на Windows".to_string())
+    }
+}
+
+fn spawn_telemetry_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut sys = System::new_all();
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let Some(state) = app.try_state::<AppState>() else {
+                continue;
+            };
+
+            // Prune any Camoufox windows that the user closed manually
+            let mut changed = false;
+            let active_count = {
+                let mut running = state.running_profiles.lock().await;
+                let mut finished = Vec::new();
+                for (id, rp) in running.iter_mut() {
+                    if let Ok(Some(_)) = rp.child.try_wait() {
+                        finished.push(id.clone());
+                    }
+                }
+                for id in finished {
+                    if let Some(mut rp) = running.remove(&id) {
+                        rp.proxy.stop();
+                    }
+                    changed = true;
+                }
+                running.len()
+            };
+            if changed {
+                emit_running_profiles(&app, &state).await;
+            }
+
+            let (ram_used_gb, total_system_ram_gb, cpu_usage_percent) =
+                gx_control::sample_camoufox_resources(&mut sys);
+            let (upload_mbps, download_mbps) = state.bandwidth.take_throughput_mbps();
+
+            let _ = app.emit(
+                "gx-telemetry",
+                &GxTelemetry {
+                    ram_used_gb,
+                    total_system_ram_gb,
+                    cpu_usage_percent,
+                    upload_mbps,
+                    download_mbps,
+                    active_profiles_count: active_count,
+                },
+            );
+        }
+    });
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, "show", "Открыть RocketOne", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Выход (закрыть всё)", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("RocketOne Browser")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
+            "quit" => {
+                let app_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        stop_all_profiles_internal(&state).await;
+                        let _ = cloudflare::disconnect();
+                        stop_zapret_internal(&state).await;
+                    }
+                    app_handle.exit(0);
+                });
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState::new())
+        .setup(|app| {
+            let _ = setup_tray(app);
+            spawn_telemetry_loop(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let minimize = tauri::async_runtime::block_on(async {
+                    if let Some(s) = window.app_handle().try_state::<AppState>() {
+                        s.config.lock().await.minimize_to_tray
+                    } else {
+                        true
+                    }
+                });
+                if minimize {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else if let Some(state) = window.app_handle().try_state::<AppState>() {
+                    tauri::async_runtime::block_on(async {
+                        stop_all_profiles_internal(&state).await;
+                        let _ = cloudflare::disconnect();
+                        stop_zapret_internal(&state).await;
+                    });
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            update_config,
+            get_environment_status,
+            get_logs,
+            clear_logs,
+            get_profiles,
+            get_running_profiles,
+            create_profile,
+            update_profile,
+            regenerate_profile_fingerprint,
+            delete_profile,
+            launch_profile,
+            stop_profile,
+            check_camoufox_update,
+            install_or_update_camoufox,
+            get_zapret_status,
+            connect_zapret,
+            disconnect_zapret,
+            cancel_probe,
+            auto_probe_strategies,
+            check_zapret_update,
+            install_or_update_zapret,
+            rollback_zapret_version,
+            install_cloudflare,
+            get_app_version,
+            check_app_update,
+            install_app_update,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running RocketOne");
+}

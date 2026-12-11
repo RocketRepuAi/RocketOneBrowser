@@ -1,0 +1,164 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileFingerprint {
+    pub os_preset: String, // "windows" | "macos" | "linux"
+    pub user_agent: String,
+    pub platform: String,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub cpu_cores: u32,
+    pub timezone: String,
+    pub language: String,
+    pub webgl_vendor: String,
+    pub webgl_renderer: String,
+    pub canvas_offset: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserProfile {
+    pub id: String,
+    pub name: String,
+    pub tag: String,
+    pub tag_color: String,
+    pub network_mode: String, // "zapretone" | "direct" | "custom"
+    pub custom_proxy: String, // e.g. "socks5://user:pass@1.2.3.4:1080" or "http://..."
+    pub notes: String,
+    pub created_at: String,
+    pub fingerprint: ProfileFingerprint,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    // Theme (Opera GX style, default olive accent #7a8f52)
+    pub accent_color: String,
+    pub background_preset: String, // "nebula" | "grid" | "obsidian" | "waves" | "custom"
+    pub custom_bg_data_url: Option<String>,
+
+    // GX Control limits
+    pub net_limit_enabled: bool,
+    pub net_limit_mbps: f64, // MB/s
+    pub ram_limit_enabled: bool,
+    pub ram_limit_gb: f64,
+    pub ram_hard_limit: bool,
+    pub cpu_limit_enabled: bool,
+    pub cpu_limit_percent: u32,
+
+    // ZapretOne settings
+    pub selected_strategy: Option<String>,
+    pub cloudflare_mode: String,
+    pub game_filter_enabled: bool,
+    pub youtube_ws_mode: String,
+    pub test_url: String,
+
+    // App behavior & versions
+    pub minimize_to_tray: bool,
+    pub auto_connect_zapret: bool,
+    pub installed_zapret_version: Option<String>,
+    pub installed_camoufox_version: Option<String>,
+    pub onboarding_completed: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            accent_color: "#7a8f52".to_string(),
+            background_preset: "nebula".to_string(),
+            custom_bg_data_url: None,
+            net_limit_enabled: false,
+            net_limit_mbps: 10.0,
+            ram_limit_enabled: false,
+            ram_limit_gb: 4.0,
+            ram_hard_limit: false,
+            cpu_limit_enabled: false,
+            cpu_limit_percent: 50,
+            selected_strategy: None,
+            cloudflare_mode: "warp".to_string(),
+            game_filter_enabled: false,
+            youtube_ws_mode: "ws-disorder".to_string(),
+            test_url: "https://discord.com/api/v10/gateway".to_string(),
+            minimize_to_tray: true,
+            auto_connect_zapret: false,
+            installed_zapret_version: None,
+            installed_camoufox_version: None,
+            onboarding_completed: false,
+        }
+    }
+}
+
+pub fn app_data_dir() -> PathBuf {
+    let base = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("RocketOne");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn config_path() -> PathBuf {
+    app_data_dir().join("config.json")
+}
+
+pub fn profiles_index_path() -> PathBuf {
+    app_data_dir().join("profiles.json")
+}
+
+pub fn profiles_dir() -> PathBuf {
+    let dir = app_data_dir().join("profiles");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn profile_data_dir(profile_id: &str) -> PathBuf {
+    profiles_dir().join(profile_id)
+}
+
+pub fn camoufox_dir() -> PathBuf {
+    app_data_dir().join("camoufox")
+}
+
+pub fn zapret_dir() -> PathBuf {
+    app_data_dir().join("zapret")
+}
+
+pub fn zapret_backup_dir() -> PathBuf {
+    app_data_dir().join("zapret_backup")
+}
+
+pub fn load_config() -> AppConfig {
+    if let Ok(content) = fs::read_to_string(config_path()) {
+        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+            return cfg;
+        }
+    }
+    AppConfig::default()
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    fs::write(config_path(), json).map_err(|e| format!("Failed to write config: {e}"))
+}
+
+pub fn load_profiles() -> Vec<BrowserProfile> {
+    if let Ok(content) = fs::read_to_string(profiles_index_path()) {
+        if let Ok(list) = serde_json::from_str::<Vec<BrowserProfile>>(&content) {
+            if !list.is_empty() {
+                return list;
+            }
+        }
+    }
+    let default_profile = crate::camoufox::create_default_profile();
+    let list = vec![default_profile];
+    let _ = save_profiles(&list);
+    list
+}
+
+pub fn save_profiles(profiles: &[BrowserProfile]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(profiles)
+        .map_err(|e| format!("Failed to serialize profiles: {e}"))?;
+    fs::write(profiles_index_path(), json).map_err(|e| format!("Failed to write profiles: {e}"))
+}

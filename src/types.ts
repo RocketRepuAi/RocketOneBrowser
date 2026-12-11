@@ -1,0 +1,150 @@
+export interface ProfileFingerprint {
+  osPreset: "windows" | "macos" | "linux" | string;
+  userAgent: string;
+  platform: string;
+  screenWidth: number;
+  screenHeight: number;
+  cpuCores: number;
+  timezone: string;
+  language: string;
+  webglVendor: string;
+  webglRenderer: string;
+  canvasOffset: number;
+}
+
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  tag: string;
+  tagColor: string;
+  networkMode: "zapretone" | "direct" | "custom" | string;
+  customProxy: string;
+  notes: string;
+  createdAt: string;
+  fingerprint: ProfileFingerprint;
+}
+
+export interface AppConfig {
+  accentColor: string;
+  backgroundPreset: "nebula" | "grid" | "obsidian" | "waves" | "custom" | string;
+  customBgDataUrl: string | null;
+
+  netLimitEnabled: boolean;
+  netLimitMbps: number;
+  ramLimitEnabled: boolean;
+  ramLimitGb: number;
+  ramHardLimit: boolean;
+  cpuLimitEnabled: boolean;
+  cpuLimitPercent: number;
+
+  selectedStrategy: string | null;
+  cloudflareMode: string;
+  gameFilterEnabled: boolean;
+  youtubeWsMode: string;
+  testUrl: string;
+
+  minimizeToTray: boolean;
+  autoConnectZapret: boolean;
+  installedZapretVersion: string | null;
+  installedCamoufoxVersion: string | null;
+  onboardingCompleted: boolean;
+}
+
+export type ConnectionPhase =
+  | "disconnected"
+  | "startingZapret"
+  | "connectingCloudflare"
+  | "probing"
+  | "connected"
+  | "disconnecting"
+  | "error";
+
+export type WarpStatus =
+  | "connected"
+  | "connecting"
+  | "disconnected"
+  | "registrationMissing"
+  | "notInstalled"
+  | { unknown: string };
+
+export interface EnvironmentStatus {
+  camoufoxInstalled: boolean;
+  camoufoxVersion: string | null;
+  zapretInstalled: boolean;
+  cloudflareInstalled: boolean;
+  zapretVersion: string | null;
+  strategies: string[];
+  warpStatus: WarpStatus;
+  hasBackup: boolean;
+}
+
+export interface ZapretStatusSnapshot {
+  phase: ConnectionPhase;
+  activeStrategy: string | null;
+  latencyMs: number | null;
+  errorMessage: string | null;
+  warpStatus: WarpStatus;
+}
+
+export interface GxTelemetry {
+  ramUsedGb: number;
+  totalSystemRamGb: number;
+  cpuUsagePercent: number;
+  uploadMbps: number;
+  downloadMbps: number;
+  activeProfilesCount: number;
+}
+
+export interface CamoufoxDownloadProgress {
+  percent: number;
+  downloadedMb: number;
+  totalMb: number;
+  stage: string;
+}
+
+export interface CamoufoxReleaseInfo {
+  tagName: string;
+  zipUrl: string | null;
+  htmlUrl: string;
+  installedVersion: string | null;
+  updateAvailable: boolean;
+}
+
+export interface ZapretReleaseInfo {
+  tagName: string;
+  name: string;
+  publishedAt: string | null;
+  zipUrl: string | null;
+  htmlUrl: string;
+  installedVersion: string | null;
+  updateAvailable: boolean;
+  hasBackup: boolean;
+}
+
+export interface AppReleaseInfo {
+  currentVersion: string;
+  latestVersion: string;
+  installerUrl: string | null;
+  htmlUrl: string;
+  updateAvailable: boolean;
+}
+
+export interface LogEntry {
+  timestamp: string;
+  level: string;
+  message: string;
+}
+
+export interface ProbeResult {
+  strategy: string;
+  success: boolean;
+  latencyMs: number | null;
+  error: string | null;
+}
+
+export interface ProbeProgressPayload {
+  currentIndex: number;
+  total: number;
+  currentStrategy: string;
+  results: ProbeResult[];
+}

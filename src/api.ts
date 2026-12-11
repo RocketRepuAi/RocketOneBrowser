@@ -1,0 +1,106 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppConfig,
+  AppReleaseInfo,
+  BrowserProfile,
+  CamoufoxDownloadProgress,
+  CamoufoxReleaseInfo,
+  EnvironmentStatus,
+  GxTelemetry,
+  LogEntry,
+  ProbeProgressPayload,
+  ProbeResult,
+  ZapretReleaseInfo,
+  ZapretStatusSnapshot,
+} from "./types";
+
+export const isTauri = () =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export const getConfig = () => invoke<AppConfig>("get_config");
+export const updateConfig = (newConfig: AppConfig) =>
+  invoke<AppConfig>("update_config", { newConfig });
+export const getEnvironmentStatus = () =>
+  invoke<EnvironmentStatus>("get_environment_status");
+export const getLogs = () => invoke<LogEntry[]>("get_logs");
+export const clearLogs = () => invoke<void>("clear_logs");
+
+// Profiles & Camoufox
+export const getProfiles = () => invoke<BrowserProfile[]>("get_profiles");
+export const getRunningProfiles = () => invoke<string[]>("get_running_profiles");
+export const createProfile = (input: {
+  name: string;
+  tag: string;
+  tagColor: string;
+  networkMode: string;
+  customProxy: string;
+  osPreset: string;
+  notes: string;
+}) => invoke<BrowserProfile>("create_profile", { input });
+export const updateProfile = (profile: BrowserProfile) =>
+  invoke<BrowserProfile>("update_profile", { profile });
+export const regenerateProfileFingerprint = (profileId: string, osPreset: string) =>
+  invoke<BrowserProfile>("regenerate_profile_fingerprint", { profileId, osPreset });
+export const deleteProfile = (profileId: string) =>
+  invoke<void>("delete_profile", { profileId });
+export const launchProfile = (profileId: string) =>
+  invoke<void>("launch_profile", { profileId });
+export const stopProfile = (profileId: string) =>
+  invoke<void>("stop_profile", { profileId });
+export const checkCamoufoxUpdate = () =>
+  invoke<CamoufoxReleaseInfo>("check_camoufox_update");
+export const installOrUpdateCamoufox = () =>
+  invoke<CamoufoxReleaseInfo>("install_or_update_camoufox");
+
+// ZapretOne
+export const getZapretStatus = () =>
+  invoke<ZapretStatusSnapshot>("get_zapret_status");
+export const connectZapret = (strategy?: string | null) =>
+  invoke<ZapretStatusSnapshot>("connect_zapret", { strategy: strategy ?? null });
+export const disconnectZapret = () =>
+  invoke<ZapretStatusSnapshot>("disconnect_zapret");
+export const cancelProbe = () => invoke<void>("cancel_probe");
+export const autoProbeStrategies = (stopOnFirst: boolean) =>
+  invoke<ProbeResult[]>("auto_probe_strategies", { stopOnFirst });
+export const checkZapretUpdate = () =>
+  invoke<ZapretReleaseInfo>("check_zapret_update");
+export const installOrUpdateZapret = () =>
+  invoke<ZapretReleaseInfo>("install_or_update_zapret");
+export const rollbackZapretVersion = () => invoke<void>("rollback_zapret_version");
+export const installCloudflare = () => invoke<string>("install_cloudflare");
+
+// Self-Updater
+export const getAppVersion = () => invoke<string>("get_app_version");
+export const checkAppUpdate = () => invoke<AppReleaseInfo>("check_app_update");
+export const installAppUpdate = () => invoke<void>("install_app_update");
+
+// Events
+export const onGxTelemetry = (cb: (t: GxTelemetry) => void): Promise<UnlistenFn> =>
+  listen<GxTelemetry>("gx-telemetry", (e) => cb(e.payload));
+export const onRunningProfilesChanged = (
+  cb: (ids: string[]) => void
+): Promise<UnlistenFn> =>
+  listen<string[]>("running-profiles-changed", (e) => cb(e.payload));
+export const onZapretStatusChanged = (
+  cb: (s: ZapretStatusSnapshot) => void
+): Promise<UnlistenFn> =>
+  listen<ZapretStatusSnapshot>("zapret-status-changed", (e) => cb(e.payload));
+export const onLogEntry = (cb: (entry: LogEntry) => void): Promise<UnlistenFn> =>
+  listen<LogEntry>("log-entry", (e) => cb(e.payload));
+export const onProbeProgress = (
+  cb: (p: ProbeProgressPayload) => void
+): Promise<UnlistenFn> =>
+  listen<ProbeProgressPayload>("probe-progress", (e) => cb(e.payload));
+export const onCamoufoxProgress = (
+  cb: (p: CamoufoxDownloadProgress) => void
+): Promise<UnlistenFn> =>
+  listen<CamoufoxDownloadProgress>("camoufox-download-progress", (e) => cb(e.payload));
+export const onZapretDownloadProgress = (
+  cb: (pct: number) => void
+): Promise<UnlistenFn> =>
+  listen<number>("zapret-download-progress", (e) => cb(e.payload));
+export const onAppDownloadProgress = (
+  cb: (pct: number) => void
+): Promise<UnlistenFn> =>
+  listen<number>("app-download-progress", (e) => cb(e.payload));

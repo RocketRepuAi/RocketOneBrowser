@@ -1,0 +1,54 @@
+name: Build RocketOne Windows Installer
+
+on:
+  push:
+    branches: [main, rocket-one]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          cache-on-failure: true
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Build RocketOne Windows Installer (NSIS .exe & .msi)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "RocketOne v__VERSION__"
+          releaseBody: "Установщик RocketOne Browser для Windows (NSIS `.exe` и `.msi`)."
+          releaseDraft: false
+          prerelease: false
+
+      - name: Upload Windows installers as build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: RocketOne-Windows-Installers
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi

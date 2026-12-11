@@ -194,18 +194,23 @@ async fn stop_all_profiles_internal(state: &AppState) {
 
 fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)> {
     let window = app.get_webview_window("main")?;
-    let size = window.inner_size().ok()?;
     let scale = window.scale_factor().unwrap_or(1.0);
     // Left Opera GX icon rail is 56px, top bar with profile tabs is 40px
     let x = (56.0 * scale).round() as i32;
     let y = (40.0 * scale).round() as i32;
-    let w = (size.width as i32 - x).max(240);
-    let h = (size.height as i32 - y).max(200);
 
     #[cfg(target_os = "windows")]
     let parent_hwnd = window.hwnd().ok()?.0 as usize;
     #[cfg(not(target_os = "windows"))]
     let parent_hwnd = 0usize;
+
+    let (client_w, client_h) = window_embed::get_client_size(parent_hwnd).unwrap_or_else(|| {
+        let size = window.inner_size().unwrap_or_default();
+        (size.width as i32, size.height as i32)
+    });
+
+    let w = (client_w - x).max(240);
+    let h = (client_h - y).max(200);
 
     Some((parent_hwnd, x, y, w, h))
 }
@@ -527,6 +532,21 @@ async fn launch_profile(
                 *st.active_embedded_profile.lock().await = Some(pid_str.clone());
                 let _ = app_for_embed.emit("active-browser-changed", Some(pid_str.clone()));
                 embedded = true;
+
+                // Camoufox may re-apply its persisted xulstore.json window size ~200-600ms after first paint;
+                // snap it back to RocketOne's exact full viewport so maximized mode always fills 100%.
+                for delay_ms in [250u64, 750u64] {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    if let Some(st2) = app_for_embed.try_state::<AppState>() {
+                        let is_still_active =
+                            st2.active_embedded_profile.lock().await.as_deref() == Some(pid_str.as_str());
+                        if is_still_active {
+                            if let Some((_, rx, ry, rw, rh)) = get_main_viewport_rect(&app_for_embed) {
+                                window_embed::resize_embedded(new_hwnd, rx, ry, rw, rh);
+                            }
+                        }
+                    }
+                }
                 break;
             }
         }

@@ -14,6 +14,9 @@ import {
 import {
   autoProbeStrategies,
   cancelProbe,
+  checkAppUpdate,
+  checkCamoufoxUpdate,
+  checkZapretUpdate,
   clearLogs,
   connectZapret,
   createProfile,
@@ -51,12 +54,15 @@ import { ThemePanelView } from "./components/ThemePanelView";
 import { ZapretPanelView } from "./components/ZapretPanelView";
 import type {
   AppConfig,
+  AppReleaseInfo,
   BrowserProfile,
   CamoufoxDownloadProgress,
+  CamoufoxReleaseInfo,
   EnvironmentStatus,
   GxTelemetry,
   LogEntry,
   ProbeProgressPayload,
+  ZapretReleaseInfo,
   ZapretStatusSnapshot,
 } from "./types";
 
@@ -129,14 +135,40 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.1.1");
+  const [appVersion, setAppVersion] = useState("0.1.8");
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
+  const [appRelease, setAppRelease] = useState<AppReleaseInfo | null>(null);
+  const [camoufoxRelease, setCamoufoxRelease] =
+    useState<CamoufoxReleaseInfo | null>(null);
+  const [zapretRelease, setZapretRelease] =
+    useState<ZapretReleaseInfo | null>(null);
 
   // Sync dynamic CSS --accent variable whenever accentColor changes
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", config.accentColor);
   }, [config.accentColor]);
+
+  // Lightweight one-shot update check 4s after launch (zero polling / zero background load)
+  useEffect(() => {
+    if (!isTauri()) return;
+    let mounted = true;
+    const timer = setTimeout(() => {
+      checkAppUpdate()
+        .then((r) => mounted && setAppRelease(r))
+        .catch(() => {});
+      checkCamoufoxUpdate()
+        .then((r) => mounted && setCamoufoxRelease(r))
+        .catch(() => {});
+      checkZapretUpdate()
+        .then((r) => mounted && setZapretRelease(r))
+        .catch(() => {});
+    }, 4000);
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
+    };
+  }, []);
 
   const refreshAll = useCallback(async () => {
     if (!isTauri()) return;
@@ -337,6 +369,12 @@ export function App() {
     };
   };
 
+  const hasAnyUpdate = Boolean(
+    appRelease?.updateAvailable ||
+      camoufoxRelease?.updateAvailable ||
+      zapretRelease?.updateAvailable
+  );
+
   const navItems: Array<{
     id: TabId;
     label: string;
@@ -347,7 +385,7 @@ export function App() {
     { id: "gx", label: "GX Control", icon: Gauge },
     { id: "zapret", label: "ZapretOne", icon: Shield, dot: isZapretConnected },
     { id: "themes", label: "Темы и фон", icon: Palette },
-    { id: "logs", label: "Обновления и логи", icon: Terminal },
+    { id: "logs", label: "Обновления и логи", icon: Terminal, dot: hasAnyUpdate },
   ];
 
   return (
@@ -572,6 +610,12 @@ export function App() {
               camoufoxProgress={camoufoxProgress}
               zapretPct={zapretPct}
               appDownloadPct={appDownloadPct}
+              appRelease={appRelease}
+              camoufoxRelease={camoufoxRelease}
+              zapretRelease={zapretRelease}
+              onSetAppRelease={setAppRelease}
+              onSetCamoufoxRelease={setCamoufoxRelease}
+              onSetZapretRelease={setZapretRelease}
               onRefreshEnv={refreshAll}
               onClearLogs={async () => {
                 if (isTauri()) await clearLogs();

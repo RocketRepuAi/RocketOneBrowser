@@ -529,8 +529,6 @@ pub fn launch_camoufox_profile(
         "screen.height": fp.screen_height,
         "screen.availWidth": fp.screen_width,
         "screen.availHeight": fp.screen_height.saturating_sub(40),
-        "window.outerWidth": fp.screen_width.min(1440),
-        "window.outerHeight": fp.screen_height.min(900),
         "timezone": fp.timezone,
         "webGl:vendor": fp.webgl_vendor,
         "webGl:renderer": fp.webgl_renderer,

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  CheckCircle2,
   CloudDownload,
   Loader2,
   RefreshCw,
@@ -9,6 +10,8 @@ import {
 } from "lucide-react";
 import {
   checkAppUpdate,
+  checkCamoufoxUpdate,
+  checkZapretUpdate,
   installAppUpdate,
   installOrUpdateCamoufox,
   installOrUpdateZapret,
@@ -16,8 +19,10 @@ import {
 import type {
   AppReleaseInfo,
   CamoufoxDownloadProgress,
+  CamoufoxReleaseInfo,
   EnvironmentStatus,
   LogEntry,
+  ZapretReleaseInfo,
 } from "../types";
 
 interface LogsUpdatesViewProps {
@@ -27,6 +32,12 @@ interface LogsUpdatesViewProps {
   camoufoxProgress: CamoufoxDownloadProgress | null;
   zapretPct: number;
   appDownloadPct: number;
+  appRelease: AppReleaseInfo | null;
+  camoufoxRelease: CamoufoxReleaseInfo | null;
+  zapretRelease: ZapretReleaseInfo | null;
+  onSetAppRelease: (r: AppReleaseInfo | null) => void;
+  onSetCamoufoxRelease: (r: CamoufoxReleaseInfo | null) => void;
+  onSetZapretRelease: (r: ZapretReleaseInfo | null) => void;
   onRefreshEnv: () => Promise<void>;
   onClearLogs: () => void;
   onOpenWizard: () => void;
@@ -39,23 +50,34 @@ export function LogsUpdatesView({
   camoufoxProgress,
   zapretPct,
   appDownloadPct,
+  appRelease,
+  camoufoxRelease,
+  zapretRelease,
+  onSetAppRelease,
+  onSetCamoufoxRelease,
+  onSetZapretRelease,
   onRefreshEnv,
   onClearLogs,
   onOpenWizard,
 }: LogsUpdatesViewProps) {
+  const [checkingApp, setCheckingApp] = useState(false);
+  const [checkingCamoufox, setCheckingCamoufox] = useState(false);
+  const [checkingZapret, setCheckingZapret] = useState(false);
+
   const [busyApp, setBusyApp] = useState(false);
   const [busyCamoufox, setBusyCamoufox] = useState(false);
   const [busyZapret, setBusyZapret] = useState(false);
-  const [appRel, setAppRel] = useState<AppReleaseInfo | null>(null);
+
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const handleCheckApp = async () => {
     setErr(null);
     setNote(null);
+    setCheckingApp(true);
     try {
       const r = await checkAppUpdate();
-      setAppRel(r);
+      onSetAppRelease(r);
       setNote(
         r.updateAvailable
           ? `Доступна новая версия RocketOne v${r.latestVersion}`
@@ -63,6 +85,8 @@ export function LogsUpdatesView({
       );
     } catch (e) {
       setErr(String(e));
+    } finally {
+      setCheckingApp(false);
     }
   };
 
@@ -77,11 +101,31 @@ export function LogsUpdatesView({
     }
   };
 
+  const handleCheckCamoufox = async () => {
+    setErr(null);
+    setNote(null);
+    setCheckingCamoufox(true);
+    try {
+      const r = await checkCamoufoxUpdate();
+      onSetCamoufoxRelease(r);
+      setNote(
+        r.updateAvailable
+          ? `Доступна новая версия Camoufox ${r.tagName}`
+          : `У вас установлена последняя версия Camoufox (${r.tagName})`
+      );
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setCheckingCamoufox(false);
+    }
+  };
+
   const handleUpdateCamoufox = async () => {
     setErr(null);
     setBusyCamoufox(true);
     try {
       const info = await installOrUpdateCamoufox();
+      onSetCamoufoxRelease(info);
       await onRefreshEnv();
       setNote(`Camoufox обновлён до ${info.tagName}`);
     } catch (e) {
@@ -91,11 +135,31 @@ export function LogsUpdatesView({
     }
   };
 
+  const handleCheckZapret = async () => {
+    setErr(null);
+    setNote(null);
+    setCheckingZapret(true);
+    try {
+      const r = await checkZapretUpdate();
+      onSetZapretRelease(r);
+      setNote(
+        r.updateAvailable
+          ? `Доступна новая версия Zapret ${r.tagName}`
+          : `У вас установлена последняя версия Zapret (${r.tagName})`
+      );
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setCheckingZapret(false);
+    }
+  };
+
   const handleUpdateZapret = async () => {
     setErr(null);
     setBusyZapret(true);
     try {
       const info = await installOrUpdateZapret();
+      onSetZapretRelease(info);
       await onRefreshEnv();
       setNote(`Zapret обновлён до ${info.tagName}`);
     } catch (e) {
@@ -113,7 +177,7 @@ export function LogsUpdatesView({
             Обновления и журнал
           </h2>
           <p className="text-xs text-zinc-400 mt-0.5">
-            Управление версиями RocketOne, Camoufox, Zapret и просмотр событий
+            Автопроверка обновлений выполняется один раз при запуске браузера (без фоновой нагрузки)
           </p>
         </div>
 
@@ -126,22 +190,42 @@ export function LogsUpdatesView({
         </button>
       </div>
 
-      {/* 3 compact update cards */}
+      {/* 3 Component Update Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div className="p-4 rounded-xl bg-[#121418]/90 border border-zinc-800 space-y-2.5">
-          <div className="text-xs text-zinc-400">RocketOne Browser</div>
+        {/* Card 1: RocketOne Browser */}
+        <div
+          className={`p-4 rounded-xl bg-[#121418]/90 border space-y-2.5 ${
+            appRelease?.updateAvailable ? "gx-accent-border" : "border-zinc-800"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-zinc-400">RocketOne Browser</span>
+            {appRelease && (
+              appRelease.updateAvailable ? (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full gx-accent-soft gx-accent-text border gx-accent-border">
+                  Доступна v{appRelease.latestVersion}
+                </span>
+              ) : (
+                <span className="text-[10px] text-emerald-400 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" />
+                  Актуально
+                </span>
+              )
+            )}
+          </div>
           <div className="text-base font-bold text-white">v{appVersion}</div>
           <div className="flex gap-2">
             <button
               onClick={handleCheckApp}
-              className="px-2.5 py-1.5 rounded-lg text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer flex items-center gap-1"
+              disabled={checkingApp || busyApp}
+              className="px-2.5 py-1.5 rounded-lg text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50 flex items-center gap-1"
             >
-              <RefreshCw className="w-3 h-3" />
+              <RefreshCw className={`w-3 h-3 ${checkingApp ? "animate-spin" : ""}`} />
               Проверить
             </button>
             <button
               onClick={handleUpdateApp}
-              disabled={busyApp || (appRel !== null && !appRel.updateAvailable)}
+              disabled={busyApp || (appRelease !== null && !appRelease.updateAvailable)}
               className="px-3 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] cursor-pointer disabled:opacity-40 flex items-center gap-1"
             >
               {busyApp ? <Loader2 className="w-3 h-3 animate-spin" /> : <Rocket className="w-3 h-3" />}
@@ -154,36 +238,110 @@ export function LogsUpdatesView({
           </div>
         </div>
 
-        <div className="p-4 rounded-xl bg-[#121418]/90 border border-zinc-800 space-y-2.5">
-          <div className="text-xs text-zinc-400">Движок Camoufox</div>
+        {/* Card 2: Camoufox Engine */}
+        <div
+          className={`p-4 rounded-xl bg-[#121418]/90 border space-y-2.5 ${
+            camoufoxRelease?.updateAvailable ? "gx-accent-border" : "border-zinc-800"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-zinc-400">Движок Camoufox</span>
+            {camoufoxRelease && (
+              camoufoxRelease.updateAvailable ? (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full gx-accent-soft gx-accent-text border gx-accent-border truncate max-w-[130px]">
+                  Новая {camoufoxRelease.tagName}
+                </span>
+              ) : (
+                <span className="text-[10px] text-emerald-400 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" />
+                  Актуально
+                </span>
+              )
+            )}
+          </div>
           <div className="text-base font-bold text-white truncate">
             {env.camoufoxInstalled ? env.camoufoxVersion ?? "Установлен" : "Не установлен"}
           </div>
-          <button
-            onClick={handleUpdateCamoufox}
-            disabled={busyCamoufox}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-          >
-            {busyCamoufox ? <Loader2 className="w-3 h-3 animate-spin" /> : <CloudDownload className="w-3 h-3" />}
-            {busyCamoufox
-              ? `${camoufoxProgress?.percent ?? 1}% (${camoufoxProgress?.downloadedMb ?? 0} МБ)`
-              : "Обновить / Скачать"}
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={handleCheckCamoufox}
+              disabled={checkingCamoufox || busyCamoufox}
+              className="px-2.5 py-1.5 rounded-lg text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50 flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingCamoufox ? "animate-spin" : ""}`} />
+              Проверить
+            </button>
+            <button
+              onClick={handleUpdateCamoufox}
+              disabled={
+                busyCamoufox ||
+                (env.camoufoxInstalled &&
+                  camoufoxRelease !== null &&
+                  !camoufoxRelease.updateAvailable)
+              }
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
+            >
+              {busyCamoufox ? <Loader2 className="w-3 h-3 animate-spin" /> : <CloudDownload className="w-3 h-3" />}
+              {busyCamoufox
+                ? `${camoufoxProgress?.percent ?? 1}% (${camoufoxProgress?.downloadedMb ?? 0} МБ)`
+                : env.camoufoxInstalled
+                  ? "Обновить"
+                  : "Скачать"}
+            </button>
+          </div>
         </div>
 
-        <div className="p-4 rounded-xl bg-[#121418]/90 border border-zinc-800 space-y-2.5">
-          <div className="text-xs text-zinc-400">Ядро Zapret</div>
+        {/* Card 3: Zapret Core */}
+        <div
+          className={`p-4 rounded-xl bg-[#121418]/90 border space-y-2.5 ${
+            zapretRelease?.updateAvailable ? "gx-accent-border" : "border-zinc-800"
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-zinc-400">Ядро Zapret</span>
+            {zapretRelease && (
+              zapretRelease.updateAvailable ? (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full gx-accent-soft gx-accent-text border gx-accent-border">
+                  Новая {zapretRelease.tagName}
+                </span>
+              ) : (
+                <span className="text-[10px] text-emerald-400 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3" />
+                  Актуально
+                </span>
+              )
+            )}
+          </div>
           <div className="text-base font-bold text-white">
             {env.zapretInstalled ? env.zapretVersion ?? "Установлен" : "Не установлен"}
           </div>
-          <button
-            onClick={handleUpdateZapret}
-            disabled={busyZapret}
-            className="px-3 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
-          >
-            {busyZapret ? <Loader2 className="w-3 h-3 animate-spin" /> : <CloudDownload className="w-3 h-3" />}
-            {busyZapret ? `${zapretPct}%` : "Обновить / Скачать"}
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={handleCheckZapret}
+              disabled={checkingZapret || busyZapret}
+              className="px-2.5 py-1.5 rounded-lg text-xs bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50 flex items-center gap-1"
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingZapret ? "animate-spin" : ""}`} />
+              Проверить
+            </button>
+            <button
+              onClick={handleUpdateZapret}
+              disabled={
+                busyZapret ||
+                (env.zapretInstalled &&
+                  zapretRelease !== null &&
+                  !zapretRelease.updateAvailable)
+              }
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
+            >
+              {busyZapret ? <Loader2 className="w-3 h-3 animate-spin" /> : <CloudDownload className="w-3 h-3" />}
+              {busyZapret
+                ? `${zapretPct}%`
+                : env.zapretInstalled
+                  ? "Обновить"
+                  : "Скачать"}
+            </button>
+          </div>
         </div>
       </div>
 

@@ -8,11 +8,34 @@ mod imp {
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GetClassNameW, GetWindowLongPtrW, GetWindowRect, IsWindow,
-        IsWindowVisible, PostMessageW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-        WM_CLOSE, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+        BringWindowToTop, EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW,
+        GetWindowRect, IsWindow, IsWindowVisible, MoveWindow, PostMessageW, SetParent,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CAPTION,
+        WS_CHILD, WS_EX_APPWINDOW, WS_MAXIMIZE, WS_MINIMIZE, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
     };
+
+    pub fn get_client_size(hwnd: usize) -> Option<(i32, i32)> {
+        if hwnd == 0 {
+            return None;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetClientRect(hwnd as HWND, &mut rect) != 0 {
+                let w = rect.right - rect.left;
+                let h = rect.bottom - rect.top;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+        }
+        None
+    }
 
     unsafe extern "system" fn enum_mozilla_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if IsWindowVisible(hwnd) == 0 {
@@ -78,8 +101,14 @@ mod imp {
             let child = child_hwnd as HWND;
             let parent = parent_hwnd as HWND;
 
+            // Ensure child is restored (not maximized/minimized) before embedding
+            ShowWindow(child, SW_RESTORE);
+
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
-            let new_style = (style & !(WS_CAPTION | WS_THICKFRAME | WS_POPUP)) | WS_CHILD | WS_VISIBLE;
+            let new_style = (style
+                & !(WS_CAPTION | WS_THICKFRAME | WS_POPUP | WS_MAXIMIZE | WS_MINIMIZE))
+                | WS_CHILD
+                | WS_VISIBLE;
             SetWindowLongPtrW(child, GWL_STYLE, new_style as isize);
 
             let ex_style = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
@@ -96,6 +125,7 @@ mod imp {
                 height.max(200),
                 SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             );
+            MoveWindow(child, x, y, width.max(200), height.max(200), 1);
             BringWindowToTop(child);
         }
     }
@@ -105,14 +135,16 @@ mod imp {
             return;
         }
         unsafe {
+            let child = child_hwnd as HWND;
+            MoveWindow(child, x, y, width.max(200), height.max(200), 1);
             SetWindowPos(
-                child_hwnd as HWND,
+                child,
                 null_mut(),
                 x,
                 y,
                 width.max(200),
                 height.max(200),
-                SWP_NOZORDER | SWP_SHOWWINDOW,
+                SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
             );
         }
     }
@@ -147,6 +179,9 @@ mod imp {
 mod imp {
     use std::collections::HashSet;
 
+    pub fn get_client_size(_hwnd: usize) -> Option<(i32, i32)> {
+        None
+    }
     pub fn snapshot_mozilla_windows() -> HashSet<usize> {
         HashSet::new()
     }

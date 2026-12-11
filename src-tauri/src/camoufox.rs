@@ -429,12 +429,13 @@ pub fn prepare_profile_files(
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 2. user.js: enable userChrome.css, bookmarks bar, colored tab groups, synced homepage, and WebRTC/DNS protection
+    // 2. user.js: Chrome-like session restore, bookmarks bar, colored tab groups, and WebRTC/DNS protection
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("browser.startup.homepage", "{speeddial_url}");
-user_pref("browser.startup.page", 1);
+user_pref("browser.startup.page", 3);
+user_pref("browser.sessionstore.resume_from_crash", true);
 user_pref("browser.toolbars.bookmarks.visibility", "always");
 user_pref("browser.tabs.groups.enabled", true);
 user_pref("network.proxy.type", 1);
@@ -535,17 +536,18 @@ pub fn launch_camoufox_profile(
         "canvas:aaOffset": fp.canvas_offset
     });
 
+    let has_saved_session = pdir.join("sessionstore.jsonlz4").exists()
+        || pdir.join("sessionstore-backups").join("recovery.jsonlz4").exists();
+
     let mut cmd = Command::new(&exe);
-    cmd.args([
-        "-profile",
-        &pdir.to_string_lossy(),
-        "-no-remote",
-        &speeddial_url,
-    ])
-    .env("CAMOU_CONFIG_1", camou_config.to_string())
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    cmd.args(["-profile", &pdir.to_string_lossy(), "-no-remote"]);
+    if !has_saved_session {
+        cmd.arg(&speeddial_url);
+    }
+    cmd.env("CAMOU_CONFIG_1", camou_config.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 
     cmd.spawn()
         .map_err(|e| format!("Ошибка запуска Camoufox ({}): {e}", exe.display()))

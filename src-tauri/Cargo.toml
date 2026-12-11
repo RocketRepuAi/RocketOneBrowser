@@ -1,6 +1,6 @@
 [package]
 name = "rocket-one"
-version = "0.1.9"
+version = "0.2.0"
 description = "RocketOne — Anti-detect profile browser powered by Camoufox, GX Control, and built-in Zapret + Cloudflare One"
 authors = ["RocketOne"]
 edition = "2021"
@@ -31,6 +31,7 @@ base64 = "0.22"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_System_JobObjects",
     "Win32_System_Threading",

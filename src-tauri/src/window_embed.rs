@@ -1,40 +1,73 @@
-//! Embeds native Camoufox (MozillaWindowClass) windows inside RocketOne's main window on Windows,
-//! giving a true single-window multi-profile tab experience with a single taskbar icon.
+//! Docks native Camoufox (`MozillaWindowClass`) windows seamlessly over RocketOne's viewport
+//! using an OWNED `WS_POPUP` overlay (`GWLP_HWNDPARENT` + `WS_EX_TOOLWINDOW` + `SWP_ASYNCWINDOWPOS`).
+//!
+//! Why NOT `SetParent` (`WS_CHILD`)?
+//! Cross-process `SetParent` attaches both processes' Win32 input queues synchronously, causing
+//! classic cross-process `SendMessage` deadlocks and freezes between WebView2 and Firefox/Gecko.
+//! Using an owned `WS_POPUP` with `SWP_ASYNCWINDOWPOS` + `ShowWindowAsync` keeps a single taskbar
+//! icon (`WS_EX_TOOLWINDOW`), stays locked on top of RocketOne, resizes cleanly in all resolutions
+//! (windowed & maximized), and NEVER deadlocks!
 
 #[cfg(target_os = "windows")]
 mod imp {
     use std::collections::HashSet;
-    use std::ffi::c_void;
     use std::ptr::null_mut;
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW,
-        GetWindowRect, IsWindow, IsWindowVisible, MoveWindow, PostMessageW, SetParent,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED,
+        EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsIconic,
+        IsWindow, IsWindowVisible, PostMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
+        GWL_EXSTYLE, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
         SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CAPTION,
-        WS_CHILD, WS_EX_APPWINDOW, WS_MAXIMIZE, WS_MINIMIZE, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
+        WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZE, WS_MINIMIZE, WS_POPUP,
+        WS_THICKFRAME, WS_VISIBLE,
     };
 
-    pub fn get_client_size(hwnd: usize) -> Option<(i32, i32)> {
-        if hwnd == 0 {
+    const GWLP_HWNDPARENT: i32 = -8;
+
+    /// Returns `(screen_x, screen_y, width, height)` of the client viewport inside `parent_hwnd`,
+    /// offset by `(left_px, top_px)`. Returns `None` if parent is minimized (`IsIconic`).
+    pub fn get_viewport_screen_rect(
+        parent_hwnd: usize,
+        left_px: i32,
+        top_px: i32,
+    ) -> Option<(i32, i32, i32, i32)> {
+        if parent_hwnd == 0 {
             return None;
         }
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
         unsafe {
-            if GetClientRect(hwnd as HWND, &mut rect) != 0 {
-                let w = rect.right - rect.left;
-                let h = rect.bottom - rect.top;
-                if w > 0 && h > 0 {
-                    return Some((w, h));
-                }
+            let parent = parent_hwnd as HWND;
+            if IsIconic(parent) != 0 || IsWindowVisible(parent) == 0 {
+                return None;
             }
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetClientRect(parent, &mut rect) == 0 {
+                return None;
+            }
+            let client_w = rect.right - rect.left;
+            let client_h = rect.bottom - rect.top;
+            if client_w <= left_px + 100 || client_h <= top_px + 100 {
+                return None;
+            }
+            let mut origin = POINT {
+                x: left_px,
+                y: top_px,
+            };
+            if ClientToScreen(parent, &mut origin) == 0 {
+                return None;
+            }
+            Some((
+                origin.x,
+                origin.y,
+                (client_w - left_px).max(240),
+                (client_h - top_px).max(200),
+            ))
         }
-        None
     }
 
     unsafe extern "system" fn enum_mozilla_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -48,9 +81,7 @@ mod imp {
             bottom: 0,
         };
         if GetWindowRect(hwnd, &mut rect) != 0 {
-            let w = rect.right - rect.left;
-            let h = rect.bottom - rect.top;
-            if w < 200 || h < 150 {
+            if (rect.right - rect.left) < 200 || (rect.bottom - rect.top) < 150 {
                 return 1;
             }
         }
@@ -86,11 +117,13 @@ mod imp {
         unsafe { IsWindow(hwnd as HWND) != 0 }
     }
 
+    /// Converts Camoufox window into a borderless owned overlay (`GWLP_HWNDPARENT`, NOT `SetParent`)
+    /// with `WS_EX_TOOLWINDOW` (no second taskbar icon) and positions it asynchronously.
     pub fn embed_window(
         child_hwnd: usize,
         parent_hwnd: usize,
-        x: i32,
-        y: i32,
+        screen_x: i32,
+        screen_y: i32,
         width: i32,
         height: i32,
     ) {
@@ -99,52 +132,55 @@ mod imp {
         }
         unsafe {
             let child = child_hwnd as HWND;
-            let parent = parent_hwnd as HWND;
 
-            // Ensure child is restored (not maximized/minimized) before embedding
-            ShowWindow(child, SW_RESTORE);
+            ShowWindowAsync(child, SW_RESTORE);
 
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let new_style = (style
-                & !(WS_CAPTION | WS_THICKFRAME | WS_POPUP | WS_MAXIMIZE | WS_MINIMIZE))
-                | WS_CHILD
+                & !(WS_CAPTION | WS_THICKFRAME | WS_CHILD | WS_MAXIMIZE | WS_MINIMIZE))
+                | WS_POPUP
                 | WS_VISIBLE;
             SetWindowLongPtrW(child, GWL_STYLE, new_style as isize);
 
+            // Hide from taskbar & Alt+Tab so only RocketOne appears in taskbar
             let ex_style = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
-            let new_ex_style = ex_style & !WS_EX_APPWINDOW;
+            let new_ex_style = (ex_style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
             SetWindowLongPtrW(child, GWL_EXSTYLE, new_ex_style as isize);
 
-            SetParent(child, parent);
+            // Set owner (GWLP_HWNDPARENT) — keeps Camoufox above RocketOne WITHOUT attaching input queues!
+            SetWindowLongPtrW(child, GWLP_HWNDPARENT, parent_hwnd as isize);
+
             SetWindowPos(
                 child,
-                null_mut() as *mut c_void,
-                x,
-                y,
-                width.max(200),
+                null_mut(),
+                screen_x,
+                screen_y,
+                width.max(240),
                 height.max(200),
-                SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
             );
-            MoveWindow(child, x, y, width.max(200), height.max(200), 1);
-            BringWindowToTop(child);
         }
     }
 
-    pub fn resize_embedded(child_hwnd: usize, x: i32, y: i32, width: i32, height: i32) {
+    pub fn resize_embedded(
+        child_hwnd: usize,
+        screen_x: i32,
+        screen_y: i32,
+        width: i32,
+        height: i32,
+    ) {
         if !is_window_alive(child_hwnd) {
             return;
         }
         unsafe {
-            let child = child_hwnd as HWND;
-            MoveWindow(child, x, y, width.max(200), height.max(200), 1);
             SetWindowPos(
-                child,
+                child_hwnd as HWND,
                 null_mut(),
-                x,
-                y,
-                width.max(200),
+                screen_x,
+                screen_y,
+                width.max(240),
                 height.max(200),
-                SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
             );
         }
     }
@@ -152,8 +188,7 @@ mod imp {
     pub fn show_embedded(child_hwnd: usize) {
         if is_window_alive(child_hwnd) {
             unsafe {
-                ShowWindow(child_hwnd as HWND, SW_SHOW);
-                BringWindowToTop(child_hwnd as HWND);
+                ShowWindowAsync(child_hwnd as HWND, SW_SHOW);
             }
         }
     }
@@ -161,7 +196,7 @@ mod imp {
     pub fn hide_embedded(child_hwnd: usize) {
         if is_window_alive(child_hwnd) {
             unsafe {
-                ShowWindow(child_hwnd as HWND, SW_HIDE);
+                ShowWindowAsync(child_hwnd as HWND, SW_HIDE);
             }
         }
     }
@@ -179,7 +214,11 @@ mod imp {
 mod imp {
     use std::collections::HashSet;
 
-    pub fn get_client_size(_hwnd: usize) -> Option<(i32, i32)> {
+    pub fn get_viewport_screen_rect(
+        _parent_hwnd: usize,
+        _left_px: i32,
+        _top_px: i32,
+    ) -> Option<(i32, i32, i32, i32)> {
         None
     }
     pub fn snapshot_mozilla_windows() -> HashSet<usize> {

@@ -167,14 +167,10 @@ async fn emit_running_profiles(app: &AppHandle, state: &AppState) {
     let _ = app.emit("running-profiles-changed", &ids);
 }
 
-async fn stop_zapret_internal(state: &AppState) {
-    let mut guard = state.zapret_child.lock().await;
-    if let Some(mut child) = guard.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    drop(guard);
-    zapret::kill_stray_winws();
+async fn stop_zapret_internal(_state: &AppState) {
+    tokio::task::spawn_blocking(zapret::stop_zapret_service)
+        .await
+        .ok();
 }
 
 async fn stop_all_profiles_internal(state: &AppState) {
@@ -195,24 +191,17 @@ async fn stop_all_profiles_internal(state: &AppState) {
 fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)> {
     let window = app.get_webview_window("main")?;
     let scale = window.scale_factor().unwrap_or(1.0);
-    // Left Opera GX icon rail is 56px, top bar with profile tabs is 40px
-    let x = (56.0 * scale).round() as i32;
-    let y = (40.0 * scale).round() as i32;
+    // Left Opera GX icon rail is 56px, top bar is 40px
+    let left_px = (56.0 * scale).round() as i32;
+    let top_px = (40.0 * scale).round() as i32;
 
     #[cfg(target_os = "windows")]
     let parent_hwnd = window.hwnd().ok()?.0 as usize;
     #[cfg(not(target_os = "windows"))]
     let parent_hwnd = 0usize;
 
-    let (client_w, client_h) = window_embed::get_client_size(parent_hwnd).unwrap_or_else(|| {
-        let size = window.inner_size().unwrap_or_default();
-        (size.width as i32, size.height as i32)
-    });
-
-    let w = (client_w - x).max(240);
-    let h = (client_h - y).max(200);
-
-    Some((parent_hwnd, x, y, w, h))
+    let (sx, sy, w, h) = window_embed::get_viewport_screen_rect(parent_hwnd, left_px, top_px)?;
+    Some((parent_hwnd, sx, sy, w, h))
 }
 
 async fn measure_connectivity(test_url: &str) -> Result<u64, String> {
@@ -748,16 +737,21 @@ async fn connect_zapret(
     push_log(&app, &state, "info", format!("Запуск Zapret ({chosen})...")).await;
 
     stop_zapret_internal(&state).await;
-    match zapret::start_zapret_process(&chosen, &cfg) {
-        Ok(child) => *state.zapret_child.lock().await = Some(child),
-        Err(err) => {
-            push_log(&app, &state, "error", &err).await;
-            let mut s = state.zapret_status.lock().await;
-            s.phase = ConnectionPhase::Error;
-            s.error_message = Some(err.clone());
-            emit_zapret_status(&app, &state).await;
-            return Err(err);
-        }
+    let strat_clone = chosen.clone();
+    let cfg_clone = cfg.clone();
+    let start_res = tokio::task::spawn_blocking(move || {
+        zapret::start_zapret_service(&strat_clone, &cfg_clone)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?;
+
+    if let Err(err) = start_res {
+        push_log(&app, &state, "error", &err).await;
+        let mut s = state.zapret_status.lock().await;
+        s.phase = ConnectionPhase::Error;
+        s.error_message = Some(err.clone());
+        emit_zapret_status(&app, &state).await;
+        return Err(err);
     }
 
     tokio::time::sleep(Duration::from_millis(1400)).await;
@@ -898,16 +892,24 @@ async fn auto_probe_strategies(
         stop_zapret_internal(&state).await;
         tokio::time::sleep(Duration::from_millis(350)).await;
 
-        let Ok(child) = zapret::start_zapret_process(strat, &cfg) else {
+        let strat_c = strat.clone();
+        let cfg_c = cfg.clone();
+        let svc_ok = tokio::task::spawn_blocking(move || {
+            zapret::start_zapret_service(&strat_c, &cfg_c)
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .is_some();
+        if !svc_ok {
             results.push(ProbeResult {
                 strategy: strat.clone(),
                 success: false,
                 latency_ms: None,
-                error: Some("Ошибка запуска winws".to_string()),
+                error: Some("Ошибка запуска службы Zapret".to_string()),
             });
             continue;
-        };
-        *state.zapret_child.lock().await = Some(child);
+        }
         tokio::time::sleep(Duration::from_millis(1200)).await;
 
         let _ = cloudflare::connect();
@@ -1182,6 +1184,27 @@ fn spawn_telemetry_loop(app: AppHandle) {
     });
 }
 
+fn sync_active_overlay(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let active_id = state.active_embedded_profile.lock().await.clone();
+        let Some(pid) = active_id else {
+            return;
+        };
+        let running = state.running_profiles.lock().await;
+        let Some(hwnd) = running.get(&pid).and_then(|rp| rp.hwnd) else {
+            return;
+        };
+        if let Some((_, sx, sy, w, h)) = get_main_viewport_rect(&app) {
+            window_embed::resize_embedded(hwnd, sx, sy, w, h);
+        } else {
+            window_embed::hide_embedded(hwnd);
+        }
+    });
+}
+
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Открыть RocketOne", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Выход (закрыть всё)", true, None::<&str>)?;
@@ -1197,6 +1220,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     let _ = window.unminimize();
                     let _ = window.set_focus();
                 }
+                sync_active_overlay(app.clone());
             }
             "quit" => {
                 let app_handle = app.clone();
@@ -1224,6 +1248,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                     let _ = window.unminimize();
                     let _ = window.set_focus();
                 }
+                sync_active_overlay(app.clone());
             }
         });
 
@@ -1243,6 +1268,7 @@ pub fn run() {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
+            sync_active_overlay(app.clone());
         }))
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
@@ -1254,23 +1280,8 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::Resized(_) => {
-                let app_handle = window.app_handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Some(state) = app_handle.try_state::<AppState>() {
-                        let active_id = state.active_embedded_profile.lock().await.clone();
-                        if let (Some(pid), Some((_, x, y, w, h))) =
-                            (active_id, get_main_viewport_rect(&app_handle))
-                        {
-                            let running = state.running_profiles.lock().await;
-                            if let Some(rp) = running.get(&pid) {
-                                if let Some(hwnd) = rp.hwnd {
-                                    window_embed::resize_embedded(hwnd, x, y, w, h);
-                                }
-                            }
-                        }
-                    }
-                });
+            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                sync_active_overlay(window.app_handle().clone());
             }
             WindowEvent::CloseRequested { api, .. } => {
                 let minimize = tauri::async_runtime::block_on(async {
@@ -1282,6 +1293,16 @@ pub fn run() {
                 });
                 if minimize {
                     api.prevent_close();
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        tauri::async_runtime::block_on(async {
+                            let running = state.running_profiles.lock().await;
+                            for rp in running.values() {
+                                if let Some(hwnd) = rp.hwnd {
+                                    window_embed::hide_embedded(hwnd);
+                                }
+                            }
+                        });
+                    }
                     let _ = window.hide();
                 } else if let Some(state) = window.app_handle().try_state::<AppState>() {
                     tauri::async_runtime::block_on(async {

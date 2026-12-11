@@ -304,10 +304,12 @@ fn tokenize_windows_args(input: &str) -> Vec<String> {
 }
 
 #[cfg(target_os = "windows")]
-fn is_process_elevated() -> bool {
-    // Quick check via `net session` (succeeds only when elevated, zero extra FFI needed)
-    Command::new("net")
-        .arg("session")
+const SERVICE_NAME: &str = "RocketOneZapret";
+
+#[cfg(target_os = "windows")]
+fn service_exists() -> bool {
+    Command::new("sc")
+        .args(["query", SERVICE_NAME])
         .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -316,7 +318,24 @@ fn is_process_elevated() -> bool {
         .unwrap_or(false)
 }
 
-pub fn start_zapret_process(strategy_name: &str, cfg: &AppConfig) -> Result<Child, String> {
+#[cfg(target_os = "windows")]
+fn format_win_cmdline(exe: &Path, args: &[String]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(format!("\"{}\"", exe.to_string_lossy()));
+    for a in args {
+        if a.contains(' ') || a.contains('\t') {
+            parts.push(format!("\"{}\"", a.replace('"', "\\\"")));
+        } else {
+            parts.push(a.clone());
+        }
+    }
+    parts.join(" ")
+}
+
+/// Starts Zapret using the `RocketOneZapret` Windows service.
+/// First time ever: asks UAC ONCE to register the service and grant the current interactive user
+/// start/stop/config rights (`sc sdset`). Every ON/OFF/strategy switch afterward has ZERO UAC!
+pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), String> {
     let root = zapret_dir();
     ensure_user_lists(&root);
 
@@ -330,100 +349,110 @@ pub fn start_zapret_process(strategy_name: &str, cfg: &AppConfig) -> Result<Chil
 
     #[cfg(target_os = "windows")]
     {
-        if !is_process_elevated() {
-            // RocketOne runs as standard user (no UAC on launch); elevate only winws for WinDivert!
-            let exe_s = parsed.executable.to_string_lossy().replace('\'', "''");
-            let cwd_s = parsed.working_dir.to_string_lossy().replace('\'', "''");
-            let args_ps: Vec<String> = parsed
-                .args
-                .iter()
-                .map(|a| format!("'{}'", a.replace('\'', "''")))
-                .collect();
-            let ps_cmd = format!(
-                "netsh interface tcp set global timestamps=enabled | Out-Null; \
-                 Start-Process -FilePath '{exe_s}' -WorkingDirectory '{cwd_s}' -ArgumentList @({}) -Verb RunAs -WindowStyle Hidden",
-                args_ps.join(",")
-            );
-            return Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    &ps_cmd,
-                ])
+        let bin_path = format_win_cmdline(&parsed.executable, &parsed.args);
+
+        if service_exists() {
+            // Stop existing instance, update strategy binPath, and start — ZERO UAC!
+            let _ = Command::new("sc")
+                .args(["stop", SERVICE_NAME])
                 .creation_flags(CREATE_NO_WINDOW)
-                .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Ошибка запуска Zapret с правами администратора: {e}"));
-        }
+                .status();
+            std::thread::sleep(std::time::Duration::from_millis(350));
 
-        let _ = Command::new("netsh")
-            .args(["interface", "tcp", "set", "global", "timestamps=enabled"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-
-    let mut cmd = Command::new(&parsed.executable);
-    cmd.args(&parsed.args)
-        .current_dir(&parsed.working_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    cmd.spawn()
-        .map_err(|e| format!("Ошибка запуска {}: {e}", parsed.executable.display()))
-}
-
-pub fn kill_stray_winws() {
-    #[cfg(target_os = "windows")]
-    {
-        let mut any_failed = false;
-        for exe in ["winws2.exe", "winws.exe"] {
-            let ok = Command::new("taskkill")
-                .args(["/F", "/IM", exe])
+            let cfg_ok = Command::new("sc")
+                .args(["config", SERVICE_NAME, "binPath=", &bin_path])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
-            if !ok {
-                any_failed = true;
+
+            if cfg_ok {
+                let start_ok = Command::new("sc")
+                    .args(["start", SERVICE_NAME])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if start_ok {
+                    return Ok(());
+                }
             }
         }
-        // If winws was launched elevated while RocketOne is non-elevated, stop it via RunAs only if still running
-        if any_failed && !is_process_elevated() {
-            let check = Command::new("tasklist")
-                .args(["/FI", "IMAGENAME eq winws2.exe"])
+
+        // One-time elevated service installation + ACL grant for Interactive Users (IU)
+        let bin_ps = bin_path.replace('\'', "''");
+        let setup_ps = format!(
+            "netsh interface tcp set global timestamps=enabled | Out-Null; \
+             sc.exe stop {SERVICE_NAME} | Out-Null; \
+             sc.exe delete {SERVICE_NAME} | Out-Null; \
+             Start-Sleep -Milliseconds 300; \
+             sc.exe create {SERVICE_NAME} binPath= '{bin_ps}' start= demand DisplayName= 'RocketOne Zapret' | Out-Null; \
+             sc.exe sdset {SERVICE_NAME} 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCDCLCSWRPWPDTLOCRRC;;;IU)' | Out-Null; \
+             sc.exe start {SERVICE_NAME} | Out-Null"
+        );
+        // Write tiny temp script so quoting of binPath args is 100% preserved through RunAs
+        let script_path = crate::config::app_data_dir().join("setup_zapret_service.ps1");
+        fs::write(&script_path, setup_ps)
+            .map_err(|e| format!("Не удалось подготовить скрипт службы: {e}"))?;
+        let sp = script_path.to_string_lossy().replace('\'', "''");
+
+        let status = Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &format!(
+                    "Start-Process powershell -ArgumentList @('-NoProfile','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File','{sp}') -Verb RunAs -WindowStyle Hidden -Wait"
+                ),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Ошибка установки службы Zapret: {e}"))?;
+
+        let _ = fs::remove_file(&script_path);
+
+        if status.success() && service_exists() {
+            Ok(())
+        } else {
+            Err("Не удалось запустить службу Zapret (отменено UAC или ошибка прав)".to_string())
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = parsed;
+        Ok(())
+    }
+}
+
+pub fn stop_zapret_service() {
+    #[cfg(target_os = "windows")]
+    {
+        if service_exists() {
+            let _ = Command::new("sc")
+                .args(["stop", SERVICE_NAME])
                 .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            let running = check
-                .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("winws2.exe"))
-                .unwrap_or(false);
-            if running {
-                let _ = Command::new("powershell")
-                    .args([
-                        "-NoProfile",
-                        "-WindowStyle",
-                        "Hidden",
-                        "-Command",
-                        "Start-Process taskkill -ArgumentList '/F /IM winws2.exe /IM winws.exe' -Verb RunAs -WindowStyle Hidden -Wait",
-                    ])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status();
-            }
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            return;
+        }
+        for exe in ["winws2.exe", "winws.exe"] {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/IM", exe])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
         }
     }
 }

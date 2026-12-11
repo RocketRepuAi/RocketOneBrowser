@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  ChevronDown,
   Gauge,
+  Globe,
   Layers,
   Minus,
   Palette,
@@ -135,9 +137,11 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.1.8");
+  const [appVersion, setAppVersion] = useState("0.2.0");
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
+  const [lastProfileId, setLastProfileId] = useState<string | null>(null);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [appRelease, setAppRelease] = useState<AppReleaseInfo | null>(null);
   const [camoufoxRelease, setCamoufoxRelease] =
     useState<CamoufoxReleaseInfo | null>(null);
@@ -212,6 +216,11 @@ export function App() {
 
       if (!e.camoufoxInstalled && !c.onboardingCompleted) {
         setShowWizard(true);
+      } else if (e.camoufoxInstalled && p.length > 0 && r.length === 0) {
+        // Chrome-like startup: immediately open default profile with restored previous tabs!
+        const defaultId = p[0].id;
+        setLastProfileId(defaultId);
+        launchProfile(defaultId).catch(() => {});
       }
 
       unlisteners.push(
@@ -226,7 +235,10 @@ export function App() {
       );
       unlisteners.push(
         await onActiveBrowserChanged((pid) => {
-          if (mounted) setActiveBrowserId(pid);
+          if (mounted) {
+            setActiveBrowserId(pid);
+            if (pid) setLastProfileId(pid);
+          }
         })
       );
       unlisteners.push(
@@ -388,9 +400,41 @@ export function App() {
     { id: "logs", label: "Обновления и логи", icon: Terminal, dot: hasAnyUpdate },
   ];
 
+  const currentProfileObj =
+    profiles.find((p) => p.id === (activeBrowserId ?? lastProfileId)) ??
+    profiles[0] ??
+    null;
+
+  const handleSwitchToProfile = async (pid: string) => {
+    setProfileMenuOpen(false);
+    setShowWizard(false);
+    setLastProfileId(pid);
+    if (runningIds.includes(pid)) {
+      setActiveBrowserId(pid);
+      if (isTauri()) await focusEmbeddedProfile(pid).catch(() => {});
+    } else {
+      await handleLaunchProfile(pid);
+    }
+  };
+
+  const handleToggleProfileMenu = () => {
+    if (!profileMenuOpen) {
+      // Hide browser overlay while choosing profile so dropdown is cleanly clickable
+      if (isTauri()) hideAllEmbedded().catch(() => {});
+      setProfileMenuOpen(true);
+    } else {
+      setProfileMenuOpen(false);
+      const restoreId = lastProfileId ?? runningIds[0];
+      if (restoreId && runningIds.includes(restoreId)) {
+        setActiveBrowserId(restoreId);
+        if (isTauri()) focusEmbeddedProfile(restoreId).catch(() => {});
+      }
+    }
+  };
+
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0c0e] text-zinc-100 overflow-hidden border-t-2 border-[var(--accent)]">
-      {/* Unified Chrome/Opera GX-style Draggable Top Tab & Window Bar */}
+      {/* Unified Chrome/Opera GX-style Draggable Top Bar */}
       <header
         data-tauri-drag-region
         onDoubleClick={() => {
@@ -404,11 +448,17 @@ export function App() {
         >
           <button
             onClick={() => {
-              setActiveBrowserId(null);
-              if (isTauri()) hideAllEmbedded().catch(() => {});
+              setProfileMenuOpen(false);
+              if (activeBrowserId) {
+                setActiveBrowserId(null);
+                if (isTauri()) hideAllEmbedded().catch(() => {});
+              } else if (lastProfileId && runningIds.includes(lastProfileId)) {
+                setActiveBrowserId(lastProfileId);
+                if (isTauri()) focusEmbeddedProfile(lastProfileId).catch(() => {});
+              }
             }}
             className="flex items-center gap-2 pr-2 shrink-0 cursor-pointer"
-            title="Показать панель RocketOne"
+            title="RocketOne"
           >
             <Rocket className="w-4 h-4 gx-accent-text" />
             <span className="text-xs font-bold tracking-wider uppercase text-white">
@@ -416,8 +466,8 @@ export function App() {
             </span>
           </button>
 
-          {/* Active profile tabs right inside the single RocketOne window */}
-          {runningIds.length > 0 && (
+          {/* Quick tabs for already-cached open profiles */}
+          {runningIds.length > 1 && (
             <div className="flex items-center gap-1.5 pl-2 border-l border-zinc-800">
               {runningIds.map((rid) => {
                 const prof = profiles.find((p) => p.id === rid);
@@ -426,11 +476,7 @@ export function App() {
                 return (
                   <div
                     key={rid}
-                    onClick={() => {
-                      setShowWizard(false);
-                      setActiveBrowserId(rid);
-                      if (isTauri()) focusEmbeddedProfile(rid).catch(() => {});
-                    }}
+                    onClick={() => handleSwitchToProfile(rid)}
                     className={`flex items-center gap-2 px-2.5 py-1 rounded-t-lg text-xs cursor-pointer transition border ${
                       isActiveTab
                         ? "bg-[#15181d] text-white gx-accent-border border-b-transparent"
@@ -441,7 +487,7 @@ export function App() {
                       className="w-2 h-2 rounded-full shrink-0"
                       style={{ backgroundColor: prof.tagColor }}
                     />
-                    <span className="max-w-[120px] truncate font-medium">
+                    <span className="max-w-[110px] truncate font-medium">
                       {prof.name}
                     </span>
                     <button
@@ -462,11 +508,30 @@ export function App() {
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 text-[11px] shrink-0">
-          <span className="text-zinc-400 hidden sm:inline">
-            Профилей:{" "}
-            <b className="text-zinc-200 font-mono">{runningIds.length}</b>
-          </span>
+        <div className="flex items-center gap-2 text-[11px] shrink-0">
+          {/* Profile Switcher Dropdown (replaces old RAM counter) */}
+          <button
+            type="button"
+            onClick={handleToggleProfileMenu}
+            className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition cursor-pointer flex items-center gap-1.5 border ${
+              profileMenuOpen
+                ? "gx-accent-soft text-white gx-accent-border"
+                : "bg-zinc-900 hover:bg-zinc-800 text-zinc-200 border-zinc-800"
+            }`}
+            title="Переключить профиль (вкладки остальных профилей сохраняются в памяти)"
+          >
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{
+                backgroundColor: currentProfileObj?.tagColor ?? "var(--accent)",
+              }}
+            />
+            <span className="max-w-[110px] truncate">
+              {currentProfileObj?.name ?? "Профиль"}
+            </span>
+            <ChevronDown className="w-3 h-3 text-zinc-400" />
+          </button>
+
           <button
             onClick={() =>
               isZapretConnected ? handleDisconnectZapret() : handleConnectZapret()
@@ -516,16 +581,46 @@ export function App() {
       </header>
 
       {/* Main Body: Opera GX Left Icon Rail + Stage */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
         <aside className="w-14 bg-[#08090b] border-r border-zinc-800/80 flex flex-col items-center py-3 gap-2 shrink-0">
+          {/* Quick return to active Browser session */}
+          <button
+            title="Браузер"
+            onClick={() => {
+              setProfileMenuOpen(false);
+              setShowWizard(false);
+              const target = lastProfileId ?? runningIds[0] ?? profiles[0]?.id;
+              if (target) {
+                handleSwitchToProfile(target);
+              }
+            }}
+            className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer ${
+              activeBrowserId !== null && !profileMenuOpen
+                ? "gx-accent-soft gx-accent-text border gx-accent-border"
+                : "text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900"
+            }`}
+          >
+            {activeBrowserId !== null && !profileMenuOpen && (
+              <span className="absolute -left-2 top-2 bottom-2 w-1 rounded-r-full gx-accent-bg" />
+            )}
+            <Globe className="w-5 h-5" />
+          </button>
+
+          <div className="w-6 h-px bg-zinc-800/80 my-0.5" />
+
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = !showWizard && activeBrowserId === null && tab === item.id;
+            const active =
+              !showWizard &&
+              !profileMenuOpen &&
+              activeBrowserId === null &&
+              tab === item.id;
             return (
               <button
                 key={item.id}
                 title={item.label}
                 onClick={() => {
+                  setProfileMenuOpen(false);
                   setShowWizard(false);
                   setActiveBrowserId(null);
                   setTab(item.id);
@@ -548,6 +643,82 @@ export function App() {
             );
           })}
         </aside>
+
+        {/* Profile Switcher Dropdown Overlay */}
+        {profileMenuOpen && (
+          <div
+            onClick={handleToggleProfileMenu}
+            className="absolute inset-0 left-14 bg-black/55 backdrop-blur-xs z-40 flex justify-end items-start p-3"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-72 bg-[#121418] border gx-accent-border rounded-2xl p-3 shadow-2xl space-y-2"
+            >
+              <div className="px-2 pt-1 pb-1.5 border-b border-zinc-800/80 flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">
+                  Переключение профиля
+                </span>
+                <span className="text-[10px] text-zinc-500">
+                  Вкладки кэшируются
+                </span>
+              </div>
+
+              <div className="space-y-1 max-h-72 overflow-y-auto">
+                {profiles.map((p) => {
+                  const isCached = runningIds.includes(p.id);
+                  const isCurrent = (activeBrowserId ?? lastProfileId) === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleSwitchToProfile(p.id)}
+                      className={`w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                        isCurrent
+                          ? "gx-accent-soft border gx-accent-border text-white"
+                          : "hover:bg-zinc-800/80 text-zinc-300 border border-transparent"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: p.tagColor }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold truncate">
+                            {p.name}
+                          </div>
+                          <div className="text-[10px] text-zinc-500 truncate">
+                            {p.tag} • {p.fingerprint.osPreset.toUpperCase()}
+                          </div>
+                        </div>
+                      </div>
+
+                      {isCached && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-400 border border-emerald-800/50 shrink-0">
+                          В памяти
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pt-1.5 border-t border-zinc-800/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setActiveBrowserId(null);
+                    setTab("profiles");
+                  }}
+                  className="w-full py-2 rounded-lg text-xs font-medium text-zinc-300 hover:text-white bg-zinc-800/80 hover:bg-zinc-700 transition cursor-pointer"
+                >
+                  Управление профилями…
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <main
           className="flex-1 min-w-0 h-full overflow-hidden"

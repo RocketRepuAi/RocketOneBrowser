@@ -15,7 +15,7 @@ pub fn speeddial_url() -> String {
 /// Shared HTML/JS for both `http://127.0.0.1:47891/` (homepage) and the Camoufox NewTab extension.
 pub fn speeddial_page_html() -> String {
     format!(
-        r#"<!doctype html>
+        r##"<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
@@ -263,7 +263,7 @@ loadState();
 </script>
 </body>
 </html>
-"#
+"##
     )
 }
 

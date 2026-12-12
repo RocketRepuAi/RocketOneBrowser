@@ -128,6 +128,10 @@ pub struct AppConfig {
 
     // App behavior & versions
     pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub startup_boost: bool,
+    #[serde(default)]
+    pub last_active_profile_id: Option<String>,
     pub auto_connect_zapret: bool,
     pub installed_zapret_version: Option<String>,
     pub installed_camoufox_version: Option<String>,
@@ -167,6 +171,8 @@ impl Default for AppConfig {
             youtube_ws_mode: "ws-disorder".to_string(),
             test_url: "https://discord.com/api/v10/gateway".to_string(),
             minimize_to_tray: true,
+            startup_boost: false,
+            last_active_profile_id: None,
             auto_connect_zapret: false,
             installed_zapret_version: None,
             installed_camoufox_version: None,
@@ -177,6 +183,40 @@ impl Default for AppConfig {
             window_x: None,
             window_y: None,
         }
+    }
+}
+
+/// Registers or removes RocketOne from Windows user autostart (`HKCU\...\Run`) with `--background`
+/// so RocketOne pre-warms silently in the system tray at login just like Chrome Startup Boost (zero UAC).
+pub fn apply_windows_startup_boost(enabled: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enabled {
+            if let Ok(exe) = std::env::current_exe() {
+                let val = format!("\"{}\" --background", exe.to_string_lossy());
+                let _ = Command::new("reg")
+                    .args(["add", run_key, "/v", "RocketOne", "/t", "REG_SZ", "/d", &val, "/f"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        } else {
+            let _ = Command::new("reg")
+                .args(["delete", run_key, "/v", "RocketOne", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
     }
 }
 

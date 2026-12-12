@@ -185,7 +185,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.4.8");
+  const [appVersion, setAppVersion] = useState("0.4.9");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -1099,6 +1099,7 @@ export function App() {
           ) : (
             <LogsUpdatesView
               env={env}
+              config={config}
               appVersion={appVersion}
               logs={logs}
               camoufoxProgress={camoufoxProgress}
@@ -1107,6 +1108,7 @@ export function App() {
               appRelease={appRelease}
               camoufoxRelease={camoufoxRelease}
               zapretRelease={zapretRelease}
+              onChangeConfig={handleChangeConfig}
               onSetAppRelease={setAppRelease}
               onSetCamoufoxRelease={setCamoufoxRelease}
               onSetZapretRelease={setZapretRelease}

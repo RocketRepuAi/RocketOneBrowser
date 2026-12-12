@@ -50,6 +50,7 @@ export interface AppConfig {
   testUrl: string;
 
   minimizeToTray: boolean;
+  startupBoost?: boolean;
   autoConnectZapret: boolean;
   installedZapretVersion: string | null;
   installedCamoufoxVersion: string | null;

@@ -305,16 +305,26 @@ async fn update_config(
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().await;
     new_config.speed_dial_tiles = cfg.speed_dial_tiles.clone();
+    new_config.last_active_profile_id = cfg.last_active_profile_id.clone();
     new_config.window_maximized = cfg.window_maximized;
     new_config.window_width = cfg.window_width;
     new_config.window_height = cfg.window_height;
     new_config.window_x = cfg.window_x;
     new_config.window_y = cfg.window_y;
+    let boost_changed = new_config.startup_boost != cfg.startup_boost;
+    let boost_enabled = new_config.startup_boost;
     save_config(&new_config)?;
     state
         .bandwidth
         .set_limit_mbps(new_config.net_limit_enabled, new_config.net_limit_mbps);
     *cfg = new_config.clone();
+    drop(cfg);
+    if boost_changed {
+        let _ = tokio::task::spawn_blocking(move || {
+            config::apply_windows_startup_boost(boost_enabled);
+        })
+        .await;
+    }
     Ok(new_config)
 }
 
@@ -605,13 +615,23 @@ async fn purge_deleted_profile(
 }
 
 #[tauri::command]
-async fn launch_profile(
-    profile_id: String,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+async fn launch_profile(profile_id: String, app: AppHandle) -> Result<(), String> {
+    launch_profile_internal(profile_id, app).await
+}
+
+async fn launch_profile_internal(profile_id: String, app: AppHandle) -> Result<(), String> {
+    let state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| "Состояние приложения не инициализировано".to_string())?;
     if state.running_profiles.lock().await.contains_key(&profile_id) {
         return Err("Этот профиль уже запущен".to_string());
+    }
+    {
+        let mut cfg_guard = state.config.lock().await;
+        if cfg_guard.last_active_profile_id.as_deref() != Some(profile_id.as_str()) {
+            cfg_guard.last_active_profile_id = Some(profile_id.clone());
+            let _ = save_config(&cfg_guard);
+        }
     }
 
     let profile = if profile_id == "__default__" {
@@ -2151,6 +2171,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
         .setup(|app| {
+            let start_in_background = std::env::args().any(|a| a == "--background");
+
             // Restore last saved window geometry & maximized state BEFORE showing window (zero white flash!)
             if let Some(main_win) = app.get_webview_window("main") {
                 if let Some(state) = app.try_state::<AppState>() {
@@ -2170,8 +2192,10 @@ pub fn run() {
                         let _ = main_win.maximize();
                     }
                 }
-                let _ = main_win.show();
-                let _ = main_win.set_focus();
+                if !start_in_background {
+                    let _ = main_win.show();
+                    let _ = main_win.set_focus();
+                }
             }
 
             // Only kill stray camoufox if an orphaned Mozilla window is actually present (0ms on clean start,
@@ -2207,41 +2231,30 @@ pub fn run() {
             spawn_telemetry_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());
 
-            // Pre-warm hidden floating popup windows 2.5s after launch so startup stays 100% responsive
-            let prewarm_app = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(2500)).await;
-                if prewarm_app.get_webview_window("profile-menu").is_none() {
-                    let _ = WebviewWindowBuilder::new(
-                        &prewarm_app,
-                        "profile-menu",
-                        WebviewUrl::App("index.html?popup=profile-menu".into()),
-                    )
-                    .title("Профили RocketOne")
-                    .decorations(false)
-                    .always_on_top(true)
-                    .skip_taskbar(true)
-                    .resizable(false)
-                    .visible(false)
-                    .inner_size(278.0, 260.0)
-                    .build();
-                }
-                if prewarm_app.get_webview_window("tab-context-menu").is_none() {
-                    let _ = WebviewWindowBuilder::new(
-                        &prewarm_app,
-                        "tab-context-menu",
-                        WebviewUrl::App("index.html?popup=tab-context-menu".into()),
-                    )
-                    .title("Меню вкладки")
-                    .decorations(false)
-                    .always_on_top(true)
-                    .skip_taskbar(true)
-                    .resizable(false)
-                    .visible(false)
-                    .inner_size(228.0, 200.0)
-                    .build();
-                }
-            });
+            // Parallel cold-start boost: start last active Camoufox profile right away while WebView2
+            // is still initializing React (cuts cold start in half; skipped in --background tray mode)
+            if !start_in_background && camoufox::is_camoufox_installed() {
+                let boot_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let Some(state) = boot_app.try_state::<AppState>() else {
+                        return;
+                    };
+                    let target_pid = {
+                        let cfg = state.config.lock().await;
+                        let profiles = state.profiles.lock().await;
+                        match cfg.last_active_profile_id.as_deref() {
+                            Some(id)
+                                if id == "__default__"
+                                    || profiles.iter().any(|p| p.id == id) =>
+                            {
+                                id.to_string()
+                            }
+                            _ => "__default__".to_string(),
+                        }
+                    };
+                    let _ = launch_profile_internal(target_pid, boot_app.clone()).await;
+                });
+            }
 
             // Gentle 1500ms safety watchdog (live resize/move is already handled immediately by WindowEvent)
             let lock_app = app.handle().clone();

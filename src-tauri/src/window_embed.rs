@@ -151,6 +151,7 @@ mod imp {
             // Briefly hide before changing GWL_EXSTYLE -> WS_EX_TOOLWINDOW so Windows Shell
             // immediately removes any Camoufox taskbar button and redraws the borderless frame cleanly.
             ShowWindowAsync(child, SW_HIDE);
+            std::thread::sleep(std::time::Duration::from_millis(15));
 
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let new_style = (style

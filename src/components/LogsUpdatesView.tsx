@@ -17,6 +17,7 @@ import {
   installOrUpdateZapret,
 } from "../api";
 import type {
+  AppConfig,
   AppReleaseInfo,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
@@ -27,6 +28,7 @@ import type {
 
 interface LogsUpdatesViewProps {
   env: EnvironmentStatus;
+  config: AppConfig;
   appVersion: string;
   logs: LogEntry[];
   camoufoxProgress: CamoufoxDownloadProgress | null;
@@ -35,6 +37,7 @@ interface LogsUpdatesViewProps {
   appRelease: AppReleaseInfo | null;
   camoufoxRelease: CamoufoxReleaseInfo | null;
   zapretRelease: ZapretReleaseInfo | null;
+  onChangeConfig: (next: AppConfig) => Promise<void>;
   onSetAppRelease: (r: AppReleaseInfo | null) => void;
   onSetCamoufoxRelease: (r: CamoufoxReleaseInfo | null) => void;
   onSetZapretRelease: (r: ZapretReleaseInfo | null) => void;
@@ -45,6 +48,7 @@ interface LogsUpdatesViewProps {
 
 export function LogsUpdatesView({
   env,
+  config,
   appVersion,
   logs,
   camoufoxProgress,
@@ -53,6 +57,7 @@ export function LogsUpdatesView({
   appRelease,
   camoufoxRelease,
   zapretRelease,
+  onChangeConfig,
   onSetAppRelease,
   onSetCamoufoxRelease,
   onSetZapretRelease,
@@ -355,6 +360,34 @@ export function LogsUpdatesView({
           {err}
         </div>
       )}
+
+      {/* Chrome-style Startup Boost toggle */}
+      <div className="p-3.5 rounded-xl bg-[#111318] border border-zinc-800/80 flex items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="text-xs font-semibold text-white">
+            Быстрый запуск (Startup Boost — как в Chrome)
+          </div>
+          <div className="text-[11px] text-zinc-400 mt-0.5">
+            Тихий прогрев RocketOne в скрытых значках при входе в Windows — после этого браузер открывается по клику за доли секунды.
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onChangeConfig({
+              ...config,
+              startupBoost: !config.startupBoost,
+            })
+          }
+          className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer shrink-0 ${
+            config.startupBoost
+              ? "gx-accent-bg text-[#0b0c0e]"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-300"
+          }`}
+        >
+          {config.startupBoost ? "Включён" : "Выключен"}
+        </button>
+      </div>
 
       {/* Logs console */}
       <div className="flex-1 flex flex-col min-h-0">

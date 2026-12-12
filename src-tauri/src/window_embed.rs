@@ -18,12 +18,29 @@ mod imp {
         EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsIconic,
         IsWindow, IsWindowVisible, PostMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
         GWL_EXSTYLE, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_CAPTION,
-        WS_CHILD, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZE, WS_MINIMIZE, WS_POPUP,
-        WS_THICKFRAME, WS_VISIBLE,
+        SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_BORDER,
+        WS_CAPTION, WS_CHILD, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
+        WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZE,
+        WS_MINIMIZE, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
 
     const GWLP_HWNDPARENT: i32 = -8;
+    const DWMWA_NCRENDERING_POLICY: u32 = 2;
+    const DWMNCRP_DISABLED: u32 = 1;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dwattribute: u32,
+            pvattribute: *const std::ffi::c_void,
+            cbattribute: u32,
+        ) -> i32;
+    }
 
     /// Returns `(screen_x, screen_y, width, height)` of the client viewport inside `parent_hwnd`,
     /// offset by `(left_px, top_px)`. Returns `None` if parent is minimized (`IsIconic`).
@@ -137,15 +154,51 @@ mod imp {
 
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let new_style = (style
-                & !(WS_CAPTION | WS_THICKFRAME | WS_CHILD | WS_MAXIMIZE | WS_MINIMIZE))
+                & !(WS_CAPTION
+                    | WS_THICKFRAME
+                    | WS_BORDER
+                    | WS_DLGFRAME
+                    | WS_SYSMENU
+                    | WS_CHILD
+                    | WS_MAXIMIZE
+                    | WS_MINIMIZE))
                 | WS_POPUP
                 | WS_VISIBLE;
             SetWindowLongPtrW(child, GWL_STYLE, new_style as isize);
 
-            // Hide from taskbar & Alt+Tab so only RocketOne appears in taskbar
+            // Hide from taskbar & Alt+Tab and strip all 3D/client/window edges
             let ex_style = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
-            let new_ex_style = (ex_style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+            let new_ex_style = (ex_style
+                & !(WS_EX_APPWINDOW
+                    | WS_EX_WINDOWEDGE
+                    | WS_EX_CLIENTEDGE
+                    | WS_EX_STATICEDGE
+                    | WS_EX_DLGMODALFRAME))
+                | WS_EX_TOOLWINDOW;
             SetWindowLongPtrW(child, GWL_EXSTYLE, new_ex_style as isize);
+
+            // Disable Windows 10/11 DWM non-client frame, rounded corners, and white border
+            let ncrp: u32 = DWMNCRP_DISABLED;
+            let _ = DwmSetWindowAttribute(
+                child,
+                DWMWA_NCRENDERING_POLICY,
+                (&ncrp as *const u32) as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let corner: u32 = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                child,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&corner as *const u32) as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let border_color: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                child,
+                DWMWA_BORDER_COLOR,
+                (&border_color as *const u32) as *const std::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
 
             // Set owner (GWLP_HWNDPARENT) — keeps Camoufox above RocketOne WITHOUT attaching input queues!
             SetWindowLongPtrW(child, GWLP_HWNDPARENT, parent_hwnd as isize);

@@ -29,7 +29,10 @@ use std::time::{Duration, Instant};
 use sysinfo::System;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
+};
 use tokio::sync::Mutex;
 use zapret::ZapretReleaseInfo;
 
@@ -427,14 +430,28 @@ async fn launch_profile(
         return Err("Этот профиль уже запущен".to_string());
     }
 
-    let profile = state
-        .profiles
-        .lock()
-        .await
-        .iter()
-        .find(|p| p.id == profile_id)
-        .cloned()
-        .ok_or_else(|| "Профиль не найден".to_string())?;
+    let profile = if profile_id == "__default__" {
+        BrowserProfile {
+            id: "__default__".to_string(),
+            name: "Без профиля".to_string(),
+            tag: "Обычный".to_string(),
+            tag_color: "#71717a".to_string(),
+            network_mode: "zapretone".to_string(),
+            custom_proxy: String::new(),
+            notes: String::new(),
+            created_at: String::new(),
+            fingerprint: generate_fingerprint("windows"),
+        }
+    } else {
+        state
+            .profiles
+            .lock()
+            .await
+            .iter()
+            .find(|p| p.id == profile_id)
+            .cloned()
+            .ok_or_else(|| "Профиль не найден".to_string())?
+    };
 
     let cfg = state.config.lock().await.clone();
 
@@ -603,6 +620,100 @@ async fn hide_all_embedded(
     drop(running);
     *state.active_embedded_profile.lock().await = None;
     let _ = app.emit("active-browser-changed", Option::<String>::None);
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_active_browser(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    Ok(state.active_embedded_profile.lock().await.clone())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileMenuActionPayload {
+    action: String,
+    profile_id: Option<String>,
+}
+
+#[tauri::command]
+async fn toggle_profile_menu(
+    anchor_right_css: f64,
+    anchor_bottom_css: f64,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("profile-menu") {
+        if existing.is_visible().unwrap_or(false) {
+            let _ = existing.hide();
+            return Ok(());
+        }
+    }
+
+    let Some((main_hwnd, sx, sy, _cw, _ch)) = get_main_viewport_rect(&app) else {
+        return Ok(());
+    };
+    let Some(main_win) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let scale = main_win.scale_factor().unwrap_or(1.0);
+    // Recompute exact top-left of main client area (left_px = 0, top_px = 0)
+    let (client_x, client_y) = window_embed::get_viewport_screen_rect(main_hwnd, 0, 0)
+        .map(|(x, y, _, _)| (x, y))
+        .unwrap_or((sx, sy));
+
+    let profiles_count = state.profiles.lock().await.len();
+    let logical_w = 272.0_f64;
+    let logical_h = (166.0 + (profiles_count as f64) * 46.0).min(420.0);
+    let phys_w = (logical_w * scale).round() as u32;
+    let phys_h = (logical_h * scale).round() as u32;
+    let phys_x = client_x + ((anchor_right_css - logical_w).max(8.0) * scale).round() as i32;
+    let phys_y = client_y + ((anchor_bottom_css + 4.0) * scale).round() as i32;
+
+    if let Some(win) = app.get_webview_window("profile-menu") {
+        let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+        let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
+        let _ = app.emit_to("profile-menu", "profile-menu-refresh", ());
+        let _ = win.show();
+        let _ = win.set_focus();
+    } else {
+        let win = WebviewWindowBuilder::new(
+            &app,
+            "profile-menu",
+            WebviewUrl::App("index.html?popup=profile-menu".into()),
+        )
+        .title("Профили RocketOne")
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .inner_size(logical_w, logical_h)
+        .build()
+        .map_err(|e| format!("Не удалось открыть меню профилей: {e}"))?;
+
+        let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+        let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn profile_menu_action(
+    action: String,
+    profile_id: Option<String>,
+    app: AppHandle,
+) -> Result<(), String> {
+    if let Some(menu) = app.get_webview_window("profile-menu") {
+        let _ = menu.hide();
+    }
+    let _ = app.emit_to(
+        "main",
+        "profile-menu-action",
+        ProfileMenuActionPayload { action, profile_id },
+    );
     Ok(())
 }
 
@@ -1279,40 +1390,57 @@ pub fn run() {
             speeddial_server::spawn_speeddial_server(app.handle().clone());
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-                sync_active_overlay(window.app_handle().clone());
+        .on_window_event(|window, event| {
+            if window.label() == "profile-menu" {
+                if let WindowEvent::Focused(false) = event {
+                    let _ = window.hide();
+                }
+                return;
             }
-            WindowEvent::CloseRequested { api, .. } => {
-                let minimize = tauri::async_runtime::block_on(async {
-                    if let Some(s) = window.app_handle().try_state::<AppState>() {
-                        s.config.lock().await.minimize_to_tray
-                    } else {
-                        true
+            match event {
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    if let Some(menu) = window.app_handle().get_webview_window("profile-menu") {
+                        let _ = menu.hide();
                     }
-                });
-                if minimize {
-                    api.prevent_close();
-                    if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        tauri::async_runtime::block_on(async {
-                            let running = state.running_profiles.lock().await;
-                            for rp in running.values() {
-                                if let Some(hwnd) = rp.hwnd {
-                                    window_embed::hide_embedded(hwnd);
+                    sync_active_overlay(window.app_handle().clone());
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    if let Some(menu) = window.app_handle().get_webview_window("profile-menu") {
+                        let _ = menu.hide();
+                    }
+                    let minimize = tauri::async_runtime::block_on(async {
+                        if let Some(s) = window.app_handle().try_state::<AppState>() {
+                            s.config.lock().await.minimize_to_tray
+                        } else {
+                            true
+                        }
+                    });
+                    if minimize {
+                        api.prevent_close();
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            tauri::async_runtime::block_on(async {
+                                let running = state.running_profiles.lock().await;
+                                for rp in running.values() {
+                                    if let Some(hwnd) = rp.hwnd {
+                                        window_embed::hide_embedded(hwnd);
+                                    }
                                 }
-                            }
+                            });
+                        }
+                        let _ = window.hide();
+                    } else if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        if let Some(menu) = window.app_handle().get_webview_window("profile-menu") {
+                            let _ = menu.close();
+                        }
+                        tauri::async_runtime::block_on(async {
+                            stop_all_profiles_internal(&state).await;
+                            let _ = cloudflare::disconnect();
+                            stop_zapret_internal(&state).await;
                         });
                     }
-                    let _ = window.hide();
-                } else if let Some(state) = window.app_handle().try_state::<AppState>() {
-                    tauri::async_runtime::block_on(async {
-                        stop_all_profiles_internal(&state).await;
-                        let _ = cloudflare::disconnect();
-                        stop_zapret_internal(&state).await;
-                    });
                 }
+                _ => {}
             }
-            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -1330,6 +1458,9 @@ pub fn run() {
             stop_profile,
             focus_embedded_profile,
             hide_all_embedded,
+            get_active_browser,
+            toggle_profile_menu,
+            profile_menu_action,
             check_camoufox_update,
             install_or_update_camoufox,
             get_zapret_status,

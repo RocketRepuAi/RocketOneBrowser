@@ -107,7 +107,31 @@ export const onAppDownloadProgress = (
   cb: (pct: number) => void
 ): Promise<UnlistenFn> =>
   listen<number>("app-download-progress", (e) => cb(e.payload));
+export const DEFAULT_BROWSER_ID = "__default__";
+
+export const getActiveBrowser = () =>
+  invoke<string | null>("get_active_browser");
+export const toggleProfileMenu = (
+  anchorRightCss: number,
+  anchorBottomCss: number
+) =>
+  invoke<void>("toggle_profile_menu", {
+    anchorRightCss,
+    anchorBottomCss,
+  });
+export const profileMenuAction = (action: string, profileId: string | null) =>
+  invoke<void>("profile_menu_action", { action, profileId });
+
 export const onActiveBrowserChanged = (
   cb: (profileId: string | null) => void
 ): Promise<UnlistenFn> =>
   listen<string | null>("active-browser-changed", (e) => cb(e.payload));
+export const onProfileMenuAction = (
+  cb: (payload: { action: string; profileId: string | null }) => void
+): Promise<UnlistenFn> =>
+  listen<{ action: string; profileId: string | null }>(
+    "profile-menu-action",
+    (e) => cb(e.payload)
+  );
+export const onProfileMenuRefresh = (cb: () => void): Promise<UnlistenFn> =>
+  listen<void>("profile-menu-refresh", () => cb());

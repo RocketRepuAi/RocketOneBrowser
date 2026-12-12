@@ -385,6 +385,16 @@ pub fn prepare_profile_files(
     // 1. Opera GX-inspired userChrome.css + hide duplicate titlebar buttons and Firefox Account icon
     let user_chrome_css = format!(
         r#"/* RocketOne GX Theme */
+:root,
+#main-window,
+#browser,
+browser {{
+  border: 0 !important;
+  outline: 0 !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+}}
+
 :root {{
   --rocket-accent: {accent};
   --toolbar-bgcolor: #111316 !important;
@@ -544,8 +554,10 @@ pub fn launch_camoufox_profile(
     if !has_saved_session {
         cmd.arg(&speeddial_url);
     }
-    cmd.env("CAMOU_CONFIG_1", camou_config.to_string())
-        .stdin(Stdio::null())
+    if profile.id != "__default__" {
+        cmd.env("CAMOU_CONFIG_1", camou_config.to_string());
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 

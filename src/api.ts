@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppConfig,
   AppReleaseInfo,
+  AutomationProgress,
+  AutomationScenario,
   BrowserProfile,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
@@ -206,3 +208,19 @@ export const onTabContextAction = (
   cb: (payload: TabContextActionPayload) => void
 ): Promise<UnlistenFn> =>
   listen<TabContextActionPayload>("tab-context-action", (e) => cb(e.payload));
+
+// Automation Studio
+export const getAutomations = () =>
+  invoke<AutomationScenario[]>("get_automations");
+export const saveAutomation = (scenario: AutomationScenario) =>
+  invoke<AutomationScenario[]>("save_automation", { scenario });
+export const deleteAutomation = (scenarioId: string) =>
+  invoke<AutomationScenario[]>("delete_automation", { scenarioId });
+export const runAutomation = (scenarioId: string) =>
+  invoke<void>("run_automation", { scenarioId });
+export const cancelAutomation = () => invoke<void>("cancel_automation");
+export const onAutomationProgress = (
+  cb: (progress: AutomationProgress) => void
+): Promise<UnlistenFn> =>
+  listen<AutomationProgress>("automation-progress", (e) => cb(e.payload));
+

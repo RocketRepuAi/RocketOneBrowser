@@ -461,9 +461,13 @@ toolbar {{
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
     // 2. user.js: Monolithic borderless client area (inTitlebar=0), Chrome-like tab sizing, memory saver, session restore
+    let api_token = crate::speeddial_server::api_token();
+    let profile_id_escaped = profile.id.replace('"', "");
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("rocketone.profileId", "{profile_id_escaped}");
+user_pref("rocketone.apiToken", "{api_token}");
 user_pref("browser.tabs.inTitlebar", 0);
 user_pref("browser.tabs.tabMinWidth", 42);
 user_pref("browser.tabs.tabClipWidth", 90);
@@ -497,8 +501,9 @@ user_pref("browser.shell.checkDefaultBrowser", false);
 }
 
 /// Installs Firefox AutoConfig (`defaults/pref/autoconfig.js` + `rocketone.cfg`) in the Camoufox
-/// install folder so clicking `+` or pressing Ctrl+T opens our synced RocketOne Speed Dial
-/// AND clears `http://127.0.0.1:47891/` from the address bar automatically (`gInitialPages`).
+/// install folder so clicking `+` or pressing Ctrl+T opens our synced RocketOne Speed Dial,
+/// clears `http://127.0.0.1:47891/` from the address bar automatically (`gInitialPages`),
+/// and runs the privileged local RocketOne Automation agent on demand.
 fn install_camoufox_autoconfig(exe_path: &Path, speeddial_url: &str) {
     let Some(install_dir) = exe_path.parent() else {
         return;
@@ -515,7 +520,7 @@ pref("general.config.sandbox_enabled", false);
 
     let url_no_slash = speeddial_url.trim_end_matches('/');
     let rocketone_cfg = format!(
-        r#"// RocketOne AutoConfig — override New Tab (+) and hide localhost URL in address bar
+        r##"// RocketOne AutoConfig — New Tab Speed Dial + Local Automation Bridge
 try {{
   const {{ AboutNewTab }} = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
   AboutNewTab.newTabURL = "{speeddial_url}";
@@ -538,11 +543,222 @@ try {{
             subject.gInitialPages.push("{url_no_slash}");
           }}
         }}
+        if (!subject.__rocketOneAutoStarted) {{
+          subject.__rocketOneAutoStarted = true;
+          startRocketOneAutomationAgent(subject);
+        }}
       }}, {{ once: true }});
     }} catch (e) {{}}
   }}, "chrome-document-global-created");
 }} catch (e) {{}}
-"#
+
+function startRocketOneAutomationAgent(win) {{
+  let profileId = "";
+  let apiToken = "";
+  try {{
+    profileId = Services.prefs.getStringPref("rocketone.profileId", "");
+    apiToken = Services.prefs.getStringPref("rocketone.apiToken", "");
+  }} catch (e) {{}}
+  if (!profileId || !apiToken) return;
+
+  const baseUrl = "{url_no_slash}";
+  let busy = false;
+
+  async function postResult(cmdId, ok, message) {{
+    try {{
+      await win.fetch(baseUrl + "/api/automation/result", {{
+        method: "POST",
+        headers: {{
+          "Content-Type": "application/json",
+          "X-RocketOne-Token": apiToken,
+        }},
+        body: JSON.stringify({{ cmdId, ok: !!ok, message: String(message || "") }}),
+      }});
+    }} catch (e) {{}}
+  }}
+
+  function buildFrameScript(cmdId, step) {{
+    const payload = JSON.stringify({{ cmdId, step }});
+    return `(function() {{
+      const data = ${{payload}};
+      const cmdId = data.cmdId;
+      const step = data.step;
+      function done(ok, message) {{
+        try {{ sendAsyncMessage("RocketOne:AutoResult", {{ cmdId, ok, message }}); }} catch (e) {{}}
+      }}
+      function isVisible(el) {{
+        if (!el) return false;
+        const st = content.getComputedStyle(el);
+        if (!st || st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      }}
+      function findEl(selector, matchBy) {{
+        const doc = content.document;
+        if (!doc) return null;
+        if (matchBy === "text") {{
+          const needle = (selector || "").trim().toLowerCase();
+          if (!needle) return null;
+          const nodes = doc.querySelectorAll("button, a, [role='button'], input[type='submit'], input[type='button'], label, span, div");
+          for (const el of nodes) {{
+            if (!isVisible(el)) continue;
+            const txt = (el.innerText || el.textContent || el.value || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "").trim().toLowerCase();
+            if (txt && txt.includes(needle)) return el;
+          }}
+          return null;
+        }}
+        try {{
+          return doc.querySelector(selector);
+        }} catch (e) {{
+          return null;
+        }}
+      }}
+      try {{
+        if (step.kind === "click") {{
+          const el = findEl(step.selector, step.matchBy);
+          if (!el) return done(false, "Элемент не найден: " + step.selector);
+          el.scrollIntoView({{ behavior: "smooth", block: "center" }});
+          el.focus && el.focus();
+          el.click();
+          return done(true, "Клик выполнен");
+        }}
+        if (step.kind === "type") {{
+          const el = findEl(step.selector, step.matchBy);
+          if (!el) return done(false, "Поле ввода не найдено: " + step.selector);
+          el.scrollIntoView({{ behavior: "smooth", block: "center" }});
+          el.focus && el.focus();
+          const proto = el.tagName === "TEXTAREA" ? content.HTMLTextAreaElement.prototype : content.HTMLInputElement.prototype;
+          const desc = Object.getOwnPropertyDescriptor(proto, "value");
+          const prev = step.clearFirst ? "" : (el.value || "");
+          const nextVal = prev + (step.text || "");
+          if (desc && desc.set) {{
+            desc.set.call(el, nextVal);
+          }} else if (el.isContentEditable) {{
+            el.textContent = nextVal;
+          }} else {{
+            el.value = nextVal;
+          }}
+          el.dispatchEvent(new content.Event("input", {{ bubbles: true }}));
+          el.dispatchEvent(new content.Event("change", {{ bubbles: true }}));
+          if (step.pressEnter) {{
+            el.dispatchEvent(new content.KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, bubbles: true }}));
+            el.dispatchEvent(new content.KeyboardEvent("keyup", {{ key: "Enter", code: "Enter", keyCode: 13, bubbles: true }}));
+            if (el.form && el.form.requestSubmit) el.form.requestSubmit();
+          }}
+          return done(true, "Текст введён");
+        }}
+        if (step.kind === "scroll") {{
+          if (step.scrollMode === "bottom") {{
+            content.window.scrollTo({{ top: content.document.body.scrollHeight, behavior: "smooth" }});
+          }} else if (step.scrollMode === "top") {{
+            content.window.scrollTo({{ top: 0, behavior: "smooth" }});
+          }} else if (step.scrollMode === "toElement" && step.selector) {{
+            const el = findEl(step.selector, step.matchBy);
+            if (!el) return done(false, "Элемент для прокрутки не найден: " + step.selector);
+            el.scrollIntoView({{ behavior: "smooth", block: "center" }});
+          }} else {{
+            const px = Math.abs(step.pixels || 500) * (step.scrollMode === "up" ? -1 : 1);
+            content.window.scrollBy({{ top: px, behavior: "smooth" }});
+          }}
+          return done(true, "Прокрутка выполнена");
+        }}
+        if (step.kind === "key") {{
+          const target = content.document.activeElement || content.document.body;
+          const k = step.key || "Enter";
+          target.dispatchEvent(new content.KeyboardEvent("keydown", {{ key: k, bubbles: true }}));
+          target.dispatchEvent(new content.KeyboardEvent("keyup", {{ key: k, bubbles: true }}));
+          return done(true, "Нажата клавиша " + k);
+        }}
+        if (step.kind === "waitFor") {{
+          const deadline = Date.now() + Math.max(1000, step.timeoutMs || 8000);
+          (function check() {{
+            const el = findEl(step.selector, step.matchBy);
+            if (el && isVisible(el)) return done(true, "Элемент появился");
+            if (Date.now() > deadline) return done(false, "Элемент не появился: " + step.selector);
+            content.setTimeout(check, 200);
+          }})();
+          return;
+        }}
+        done(false, "Неизвестный тип шага: " + step.kind);
+      }} catch (err) {{
+        done(false, String(err));
+      }}
+    }})();`;
+  }}
+
+  async function executeStep(cmdId, step) {{
+    try {{
+      const browser = win.gBrowser && win.gBrowser.selectedBrowser;
+      if (!browser) {{
+        await postResult(cmdId, false, "Нет активной вкладки");
+        return;
+      }}
+      if (step.kind === "goto") {{
+        let targetUrl = (step.url || "").trim();
+        if (!targetUrl) {{
+          await postResult(cmdId, false, "Пустой URL");
+          return;
+        }}
+        if (!/^https?:\/\//i.test(targetUrl)) targetUrl = "https://" + targetUrl;
+        const uri = Services.io.newURI(targetUrl);
+        const principal = Services.scriptSecurityManager.getSystemPrincipal();
+        browser.loadURI(uri, {{ triggeringPrincipal: principal }});
+        await new Promise((r) => win.setTimeout(r, 1200));
+        await postResult(cmdId, true, "Открыт " + targetUrl);
+        return;
+      }}
+
+      const mm = browser.messageManager;
+      if (!mm) {{
+        await postResult(cmdId, false, "MessageManager недоступен");
+        return;
+      }}
+      const res = await new Promise((resolve) => {{
+        let settled = false;
+        const timer = win.setTimeout(() => {{
+          if (!settled) {{
+            settled = true;
+            try {{ mm.removeMessageListener("RocketOne:AutoResult", onMsg); }} catch (e) {{}}
+            resolve({{ ok: false, message: "Таймаут выполнения шага на странице" }});
+          }}
+        }}, Math.max(4000, (step.timeoutMs || 8000) + 2000));
+        function onMsg(msg) {{
+          if (msg.data && msg.data.cmdId === cmdId && !settled) {{
+            settled = true;
+            win.clearTimeout(timer);
+            try {{ mm.removeMessageListener("RocketOne:AutoResult", onMsg); }} catch (e) {{}}
+            resolve(msg.data);
+          }}
+        }}
+        mm.addMessageListener("RocketOne:AutoResult", onMsg);
+        const script = buildFrameScript(cmdId, step);
+        mm.loadFrameScript("data:application/javascript;charset=utf-8," + encodeURIComponent(script), false);
+      }});
+      await postResult(cmdId, res.ok, res.message);
+    }} catch (err) {{
+      await postResult(cmdId, false, String(err));
+    }}
+  }}
+
+  win.setInterval(async () => {{
+    if (busy || win.closed) return;
+    busy = true;
+    try {{
+      const resp = await win.fetch(
+        baseUrl + "/api/automation/poll?profile=" + encodeURIComponent(profileId),
+        {{ headers: {{ "X-RocketOne-Token": apiToken }} }}
+      );
+      if (resp.ok) {{
+        const data = await resp.json();
+        if (data && data.cmdId && data.step) {{
+          await executeStep(data.cmdId, data.step);
+        }}
+      }}
+    }} catch (e) {{}}
+    busy = false;
+  }}, 450);
+}}
+"##
     );
     let _ = fs::write(install_dir.join("rocketone.cfg"), rocketone_cfg);
 }

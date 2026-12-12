@@ -154,3 +154,52 @@ export interface ProbeProgressPayload {
   currentStrategy: string;
   results: ProbeResult[];
 }
+
+export type AutomationStepKind =
+  | "goto"
+  | "wait"
+  | "waitFor"
+  | "click"
+  | "type"
+  | "scroll"
+  | "key";
+
+export interface AutomationStep {
+  id: string;
+  kind: AutomationStepKind | string;
+  label: string;
+  url: string;
+  selector: string;
+  matchBy: "css" | "text" | string;
+  text: string;
+  clearFirst: boolean;
+  pressEnter: boolean;
+  ms: number;
+  timeoutMs: number;
+  scrollMode: "down" | "up" | "bottom" | "top" | "toElement" | string;
+  pixels: number;
+  key: string;
+}
+
+export interface AutomationScenario {
+  id: string;
+  name: string;
+  description: string;
+  targetProfileId: string;
+  repeatCount: number;
+  steps: AutomationStep[];
+  updatedAt: string;
+}
+
+export interface AutomationProgress {
+  scenarioId: string;
+  running: boolean;
+  currentRepeat: number;
+  totalRepeats: number;
+  currentStepIndex: number;
+  totalSteps: number;
+  stepLabel: string;
+  status: "running" | "done" | "cancelled" | "error" | string;
+  message: string;
+}
+

@@ -11,10 +11,12 @@ import {
   Shield,
   Square,
   Terminal,
+  Workflow,
   X,
 } from "lucide-react";
 import {
   autoProbeStrategies,
+  cancelAutomation,
   cancelProbe,
   checkAppUpdate,
   checkCamoufoxUpdate,
@@ -23,11 +25,13 @@ import {
   connectZapret,
   createProfile,
   DEFAULT_BROWSER_ID,
+  deleteAutomation,
   deleteProfile,
   disconnectZapret,
   focusEmbeddedProfile,
   getActiveBrowser,
   getAppVersion,
+  getAutomations,
   getConfig,
   getDeletedProfiles,
   getEnvironmentStatus,
@@ -40,6 +44,7 @@ import {
   launchProfile,
   onActiveBrowserChanged,
   onAppDownloadProgress,
+  onAutomationProgress,
   onCamoufoxProgress,
   onGxTelemetry,
   onLogEntry,
@@ -51,12 +56,15 @@ import {
   purgeDeletedProfile,
   regenerateProfileFingerprint,
   restoreProfile,
+  runAutomation,
+  saveAutomation,
   setTelemetryActive,
   stopProfile,
   toggleProfileMenu,
   updateConfig,
   updateProfile,
 } from "./api";
+import { AutomationView } from "./components/AutomationView";
 import { GxControlView } from "./components/GxControlView";
 import { LogsUpdatesView } from "./components/LogsUpdatesView";
 import { ProfilesView } from "./components/ProfilesView";
@@ -67,6 +75,8 @@ import { ZapretPanelView } from "./components/ZapretPanelView";
 import type {
   AppConfig,
   AppReleaseInfo,
+  AutomationProgress,
+  AutomationScenario,
   BrowserProfile,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
@@ -79,7 +89,14 @@ import type {
   ZapretStatusSnapshot,
 } from "./types";
 
-type TabId = "browser" | "profiles" | "gx" | "zapret" | "themes" | "logs";
+type TabId =
+  | "browser"
+  | "profiles"
+  | "automation"
+  | "gx"
+  | "zapret"
+  | "themes"
+  | "logs";
 
 const DEFAULT_CONFIG: AppConfig = {
   accentColor: "#7a8f52",
@@ -141,6 +158,9 @@ export function App() {
   const [deletedProfiles, setDeletedProfiles] = useState<DeletedProfileEntry[]>(
     []
   );
+  const [automations, setAutomations] = useState<AutomationScenario[]>([]);
+  const [automationProgress, setAutomationProgress] =
+    useState<AutomationProgress | null>(null);
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [zapretStatus, setZapretStatus] =
@@ -153,7 +173,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.3.4");
+  const [appVersion, setAppVersion] = useState("0.4.0");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -257,11 +277,12 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!isTauri()) return;
-    const [c, e, p, dp, r, z] = await Promise.all([
+    const [c, e, p, dp, autos, r, z] = await Promise.all([
       getConfig(),
       getEnvironmentStatus(),
       getProfiles(),
       getDeletedProfiles(),
+      getAutomations(),
       getRunningProfiles(),
       getZapretStatus(),
     ]);
@@ -270,6 +291,7 @@ export function App() {
     setEnvLoaded(true);
     setProfiles(p);
     setDeletedProfiles(dp);
+    setAutomations(autos);
     setRunningIds(r);
     setZapretStatus(z);
   }, []);
@@ -281,23 +303,26 @@ export function App() {
 
     (async () => {
       try {
-        const [c, e, p, dp, r, z, initialLogs, ver, activeNow] = await Promise.all([
-          getConfig(),
-          getEnvironmentStatus(),
-          getProfiles(),
-          getDeletedProfiles(),
-          getRunningProfiles(),
-          getZapretStatus(),
-          getLogs(),
-          getAppVersion(),
-          getActiveBrowser(),
-        ]);
+        const [c, e, p, dp, autos, r, z, initialLogs, ver, activeNow] =
+          await Promise.all([
+            getConfig(),
+            getEnvironmentStatus(),
+            getProfiles(),
+            getDeletedProfiles(),
+            getAutomations(),
+            getRunningProfiles(),
+            getZapretStatus(),
+            getLogs(),
+            getAppVersion(),
+            getActiveBrowser(),
+          ]);
         if (!mounted) return;
         setConfig(c);
         setEnv(e);
         setEnvLoaded(true);
         setProfiles(p);
         setDeletedProfiles(dp);
+        setAutomations(autos);
         setRunningIds(r);
         setZapretStatus(z);
         setLogs(initialLogs);
@@ -389,6 +414,11 @@ export function App() {
       unlisteners.push(
         await onAppDownloadProgress((pct) => {
           if (mounted) setAppDownloadPct(pct);
+        })
+      );
+      unlisteners.push(
+        await onAutomationProgress((p) => {
+          if (mounted) setAutomationProgress(p);
         })
       );
     })();
@@ -541,6 +571,12 @@ export function App() {
     dot?: boolean;
   }> = [
     { id: "profiles", label: "Профили", icon: Layers },
+    {
+      id: "automation",
+      label: "Автоматизация",
+      icon: Workflow,
+      dot: Boolean(automationProgress?.running),
+    },
     { id: "gx", label: "GX Control", icon: Gauge },
     { id: "zapret", label: "ZapretOne", icon: Shield, dot: isZapretConnected },
     { id: "themes", label: "Темы и фон", icon: Palette },
@@ -825,6 +861,34 @@ export function App() {
               onPurgeDeleted={handlePurgeDeletedProfile}
               onRegenerateFingerprint={handleRegenFingerprint}
               onOpenWizard={() => setShowWizard(true)}
+            />
+          ) : tab === "automation" ? (
+            <AutomationView
+              scenarios={automations}
+              profiles={profiles}
+              runningProfileIds={runningIds}
+              progress={automationProgress}
+              onSave={async (sc) => {
+                if (isTauri()) {
+                  setAutomations(await saveAutomation(sc));
+                }
+              }}
+              onDelete={async (id) => {
+                if (isTauri()) {
+                  setAutomations(await deleteAutomation(id));
+                }
+              }}
+              onRun={async (id) => {
+                if (isTauri()) {
+                  await runAutomation(id);
+                }
+              }}
+              onCancel={async () => {
+                if (isTauri()) {
+                  await cancelAutomation();
+                }
+              }}
+              onLaunchProfile={handleLaunchProfile}
             />
           ) : tab === "gx" ? (
             <GxControlView

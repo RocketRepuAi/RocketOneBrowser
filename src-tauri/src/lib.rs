@@ -1,4 +1,5 @@
 mod app_updater;
+mod automation;
 mod camoufox;
 mod cloudflare;
 mod config;
@@ -9,6 +10,9 @@ mod window_embed;
 mod zapret;
 
 use app_updater::AppReleaseInfo;
+use automation::{
+    load_automations, save_automations, AutomationBridge, AutomationProgress, AutomationScenario,
+};
 use camoufox::CamoufoxReleaseInfo;
 use chrono::Local;
 use cloudflare::WarpStatus;
@@ -108,6 +112,8 @@ pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub profiles: Mutex<Vec<BrowserProfile>>,
     pub deleted_profiles: Mutex<Vec<DeletedProfileEntry>>,
+    pub automations: Mutex<Vec<AutomationScenario>>,
+    pub automation_bridge: Arc<AutomationBridge>,
     pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
     pub active_embedded_profile: Mutex<Option<String>>,
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
@@ -124,6 +130,7 @@ impl AppState {
         let cfg = load_config();
         let profiles = load_profiles();
         let deleted_profiles = load_deleted_profiles();
+        let automations = load_automations();
         let bw = Arc::new(BandwidthController::new());
         bw.set_limit_mbps(cfg.net_limit_enabled, cfg.net_limit_mbps);
 
@@ -131,6 +138,8 @@ impl AppState {
             config: Mutex::new(cfg),
             profiles: Mutex::new(profiles),
             deleted_profiles: Mutex::new(deleted_profiles),
+            automations: Mutex::new(automations),
+            automation_bridge: Arc::new(AutomationBridge::new()),
             running_profiles: Mutex::new(HashMap::new()),
             active_embedded_profile: Mutex::new(None),
             zapret_status: Mutex::new(ZapretStatusSnapshot {
@@ -1538,6 +1547,230 @@ async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Resul
     }
 }
 
+#[tauri::command]
+async fn get_automations(state: State<'_, AppState>) -> Result<Vec<AutomationScenario>, String> {
+    Ok(state.automations.lock().await.clone())
+}
+
+#[tauri::command]
+async fn save_automation(
+    mut scenario: AutomationScenario,
+    state: State<'_, AppState>,
+) -> Result<Vec<AutomationScenario>, String> {
+    if scenario.id.trim().is_empty() {
+        scenario.id = format!("auto_{}", Local::now().timestamp_millis());
+    }
+    if scenario.name.trim().is_empty() {
+        scenario.name = "Новый сценарий".to_string();
+    }
+    scenario.repeat_count = scenario.repeat_count.clamp(1, 100);
+    scenario.updated_at = Local::now().format("%d.%m.%Y %H:%M").to_string();
+
+    let mut list = state.automations.lock().await;
+    if let Some(existing) = list.iter_mut().find(|s| s.id == scenario.id) {
+        *existing = scenario;
+    } else {
+        list.insert(0, scenario);
+    }
+    save_automations(&list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+async fn delete_automation(
+    scenario_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<AutomationScenario>, String> {
+    let mut list = state.automations.lock().await;
+    list.retain(|s| s.id != scenario_id);
+    save_automations(&list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+async fn cancel_automation(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.automation_bridge.cancel_all().await;
+    push_log(&app, &state, "warn", "Автоматизация остановлена пользователем").await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn run_automation(
+    scenario_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let scenario = {
+        let list = state.automations.lock().await;
+        list.iter()
+            .find(|s| s.id == scenario_id)
+            .cloned()
+            .ok_or_else(|| "Сценарий не найден".to_string())?
+    };
+
+    if scenario.steps.is_empty() {
+        return Err("В сценарии нет ни одного шага".to_string());
+    }
+
+    let target_pid = if scenario.target_profile_id.trim().is_empty() {
+        "__default__".to_string()
+    } else {
+        scenario.target_profile_id.clone()
+    };
+
+    {
+        let running = state.running_profiles.lock().await;
+        if !running.contains_key(&target_pid) {
+            return Err(
+                "Сначала откройте выбранный профиль (или «Без профиля»), затем нажмите «Запустить»"
+                    .to_string(),
+            );
+        }
+    }
+
+    let bridge = state.automation_bridge.clone();
+    if bridge
+        .is_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Уже выполняется другой сценарий. Остановите его перед запуском нового".to_string());
+    }
+    bridge.cancel_flag.store(false, Ordering::SeqCst);
+
+    push_log(
+        &app,
+        &state,
+        "info",
+        format!(
+            "Запуск сценария «{}» ({} шагов, повторов: {})",
+            scenario.name,
+            scenario.steps.len(),
+            scenario.repeat_count.max(1)
+        ),
+    )
+    .await;
+
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let total_repeats = scenario.repeat_count.clamp(1, 100);
+        let total_steps = scenario.steps.len();
+        let mut final_status = "done".to_string();
+        let mut final_msg = format!("Сценарий «{}» успешно выполнен", scenario.name);
+        let mut last_repeat = 1u32;
+        let mut last_step_idx = 0usize;
+        let mut last_label = String::new();
+
+        'outer: for rep in 1..=total_repeats {
+            last_repeat = rep;
+            for (idx, step) in scenario.steps.iter().enumerate() {
+                if bridge.cancel_flag.load(Ordering::Relaxed) {
+                    final_status = "cancelled".to_string();
+                    final_msg = "Остановлено пользователем".to_string();
+                    break 'outer;
+                }
+
+                last_step_idx = idx;
+                let step_label = if !step.label.trim().is_empty() {
+                    step.label.clone()
+                } else {
+                    match step.kind.as_str() {
+                        "goto" => format!("Открыть {}", step.url),
+                        "wait" => format!("Пауза {} мс", step.ms),
+                        "waitFor" => format!("Ждать «{}»", step.selector),
+                        "click" => format!("Клик «{}»", step.selector),
+                        "type" => format!("Ввод в «{}»", step.selector),
+                        "scroll" => "Прокрутка страницы".to_string(),
+                        "key" => format!("Клавиша {}", step.key),
+                        _ => step.kind.clone(),
+                    }
+                };
+                last_label = step_label.clone();
+
+                let _ = app_clone.emit(
+                    "automation-progress",
+                    &AutomationProgress {
+                        scenario_id: scenario.id.clone(),
+                        running: true,
+                        current_repeat: rep,
+                        total_repeats,
+                        current_step_index: idx,
+                        total_steps,
+                        step_label: step_label.clone(),
+                        status: "running".to_string(),
+                        message: format!("Выполняется шаг {} из {}...", idx + 1, total_steps),
+                    },
+                );
+
+                if step.kind == "wait" {
+                    let mut remaining = step.ms.clamp(50, 120_000);
+                    while remaining > 0 {
+                        if bridge.cancel_flag.load(Ordering::Relaxed) {
+                            final_status = "cancelled".to_string();
+                            final_msg = "Остановлено пользователем".to_string();
+                            break 'outer;
+                        }
+                        let chunk = remaining.min(100);
+                        tokio::time::sleep(Duration::from_millis(chunk)).await;
+                        remaining -= chunk;
+                    }
+                    continue;
+                }
+
+                let timeout_ms = if step.kind == "waitFor" {
+                    step.timeout_ms.clamp(2000, 30_000) + 4000
+                } else {
+                    15_000
+                };
+
+                match bridge.dispatch_step(&target_pid, step.clone(), timeout_ms).await {
+                    Ok(_) => {
+                        // Brief natural pause between actions
+                        tokio::time::sleep(Duration::from_millis(180)).await;
+                    }
+                    Err(err) => {
+                        if bridge.cancel_flag.load(Ordering::Relaxed) {
+                            final_status = "cancelled".to_string();
+                            final_msg = "Остановлено пользователем".to_string();
+                        } else {
+                            final_status = "error".to_string();
+                            final_msg = format!("Шаг {} ({}): {}", idx + 1, step_label, err);
+                        }
+                        break 'outer;
+                    }
+                }
+            }
+        }
+
+        bridge.is_running.store(false, Ordering::SeqCst);
+        let _ = app_clone.emit(
+            "automation-progress",
+            &AutomationProgress {
+                scenario_id: scenario.id.clone(),
+                running: false,
+                current_repeat: last_repeat,
+                total_repeats,
+                current_step_index: last_step_idx,
+                total_steps,
+                step_label: last_label,
+                status: final_status.clone(),
+                message: final_msg.clone(),
+            },
+        );
+
+        if let Some(st) = app_clone.try_state::<AppState>() {
+            let lvl = match final_status.as_str() {
+                "done" => "success",
+                "cancelled" => "warn",
+                _ => "error",
+            };
+            push_log(&app_clone, &st, lvl, final_msg).await;
+        }
+    });
+
+    Ok(())
+}
+
 fn spawn_telemetry_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let sys_shared = Arc::new(std::sync::Mutex::new(System::new()));
@@ -1969,6 +2202,11 @@ pub fn run() {
             get_app_version,
             check_app_update,
             install_app_update,
+            get_automations,
+            save_automation,
+            delete_automation,
+            run_automation,
+            cancel_automation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RocketOne");

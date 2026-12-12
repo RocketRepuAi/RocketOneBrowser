@@ -264,6 +264,11 @@ async fn update_config(
 ) -> Result<AppConfig, String> {
     let mut cfg = state.config.lock().await;
     new_config.speed_dial_tiles = cfg.speed_dial_tiles.clone();
+    new_config.window_maximized = cfg.window_maximized;
+    new_config.window_width = cfg.window_width;
+    new_config.window_height = cfg.window_height;
+    new_config.window_x = cfg.window_x;
+    new_config.window_y = cfg.window_y;
     save_config(&new_config)?;
     state
         .bandwidth
@@ -1550,6 +1555,27 @@ pub fn run() {
                     let _ = fs::remove_file(leftover);
                 }
             }
+
+            // Restore last saved window geometry & maximized state (like Chrome across app/PC restarts)
+            if let Some(main_win) = app.get_webview_window("main") {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let saved = tauri::async_runtime::block_on(async { state.config.lock().await.clone() });
+                    if let (Some(w), Some(h)) = (saved.window_width, saved.window_height) {
+                        if w >= 860 && h >= 580 && w <= 10000 && h <= 10000 {
+                            let _ = main_win.set_size(PhysicalSize::new(w, h));
+                        }
+                    }
+                    if let (Some(x), Some(y)) = (saved.window_x, saved.window_y) {
+                        if x > -8000 && y > -8000 && x < 16000 && y < 16000 {
+                            let _ = main_win.set_position(PhysicalPosition::new(x, y));
+                        }
+                    }
+                    if saved.window_maximized {
+                        let _ = main_win.maximize();
+                    }
+                }
+            }
+
             let _ = setup_tray(app);
             spawn_telemetry_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());
@@ -1646,11 +1672,80 @@ pub fn run() {
                         }
                     }
                     sync_active_overlay(window.app_handle().clone());
+
+                    // Persist window geometry & maximized state asynchronously (skip when minimized)
+                    let is_min = window.is_minimized().unwrap_or(false);
+                    if !is_min {
+                        let is_max = window.is_maximized().unwrap_or(false);
+                        let size = window.inner_size().ok();
+                        let pos = window.outer_position().ok();
+                        let app_save = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(state) = app_save.try_state::<AppState>() {
+                                let mut cfg = state.config.lock().await;
+                                let mut changed = cfg.window_maximized != is_max;
+                                cfg.window_maximized = is_max;
+                                if !is_max {
+                                    if let Some(sz) = size {
+                                        if sz.width >= 860 && sz.height >= 580 {
+                                            if cfg.window_width != Some(sz.width)
+                                                || cfg.window_height != Some(sz.height)
+                                            {
+                                                cfg.window_width = Some(sz.width);
+                                                cfg.window_height = Some(sz.height);
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                    if let Some(p) = pos {
+                                        if p.x > -8000 && p.y > -8000 {
+                                            if cfg.window_x != Some(p.x) || cfg.window_y != Some(p.y)
+                                            {
+                                                cfg.window_x = Some(p.x);
+                                                cfg.window_y = Some(p.y);
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                if changed {
+                                    let _ = save_config(&cfg);
+                                }
+                            }
+                        });
+                    }
                 }
                 WindowEvent::CloseRequested { api, .. } => {
                     for lbl in ["profile-menu", "tab-context-menu"] {
                         if let Some(menu) = window.app_handle().get_webview_window(lbl) {
                             let _ = menu.hide();
+                        }
+                    }
+                    // Save final window maximized/geometry state right before hiding/closing
+                    if !window.is_minimized().unwrap_or(false) {
+                        let is_max = window.is_maximized().unwrap_or(false);
+                        let size = window.inner_size().ok();
+                        let pos = window.outer_position().ok();
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            tauri::async_runtime::block_on(async {
+                                let mut cfg = state.config.lock().await;
+                                cfg.window_maximized = is_max;
+                                if !is_max {
+                                    if let Some(sz) = size {
+                                        if sz.width >= 860 && sz.height >= 580 {
+                                            cfg.window_width = Some(sz.width);
+                                            cfg.window_height = Some(sz.height);
+                                        }
+                                    }
+                                    if let Some(p) = pos {
+                                        if p.x > -8000 && p.y > -8000 {
+                                            cfg.window_x = Some(p.x);
+                                            cfg.window_y = Some(p.y);
+                                        }
+                                    }
+                                }
+                                let _ = save_config(&cfg);
+                            });
                         }
                     }
                     let minimize = tauri::async_runtime::block_on(async {

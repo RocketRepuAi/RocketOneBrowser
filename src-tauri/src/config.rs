@@ -126,6 +126,18 @@ pub struct AppConfig {
     pub installed_zapret_version: Option<String>,
     pub installed_camoufox_version: Option<String>,
     pub onboarding_completed: bool,
+
+    // Persisted window state (restored across app & PC restarts like Chrome)
+    #[serde(default)]
+    pub window_maximized: bool,
+    #[serde(default)]
+    pub window_width: Option<u32>,
+    #[serde(default)]
+    pub window_height: Option<u32>,
+    #[serde(default)]
+    pub window_x: Option<i32>,
+    #[serde(default)]
+    pub window_y: Option<i32>,
 }
 
 impl Default for AppConfig {
@@ -152,6 +164,11 @@ impl Default for AppConfig {
             installed_zapret_version: None,
             installed_camoufox_version: None,
             onboarding_completed: false,
+            window_maximized: false,
+            window_width: None,
+            window_height: None,
+            window_x: None,
+            window_y: None,
         }
     }
 }

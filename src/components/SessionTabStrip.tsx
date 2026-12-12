@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus, Globe, X } from "lucide-react";
 import {
   DEFAULT_BROWSER_ID,
@@ -64,9 +64,14 @@ export function SessionTabStrip({
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
 
+  const tabElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const flipPrevLeftRef = useRef<Map<string, number>>(new Map());
+  const draggedVisualLeftRef = useRef<number | null>(null);
+
   const dragStateRef = useRef<{
     id: string;
-    startX: number;
+    originX: number;
+    lastClientX: number;
     moved: boolean;
   } | null>(null);
 
@@ -115,12 +120,65 @@ export function SessionTabStrip({
   const groupByMemberRef = useRef(groupByMember);
   groupByMemberRef.current = groupByMember;
 
+  // Snapshot sibling tab positions before any reorder so FLIP slides them smoothly
+  const captureFlipSnapshot = (excludeId?: string) => {
+    const snap = new Map<string, number>();
+    for (const [id, el] of tabElMapRef.current.entries()) {
+      if (id === excludeId) continue;
+      snap.set(id, el.getBoundingClientRect().left);
+    }
+    flipPrevLeftRef.current = snap;
+  };
+
+  // FLIP animation after order/group change: siblings glide smoothly, dragged tab stays glued to cursor
+  useLayoutEffect(() => {
+    const prevMap = flipPrevLeftRef.current;
+    if (prevMap.size > 0) {
+      flipPrevLeftRef.current = new Map();
+      for (const [id, prevLeft] of prevMap.entries()) {
+        const el = tabElMapRef.current.get(id);
+        if (!el) continue;
+        const newLeft = el.getBoundingClientRect().left;
+        const delta = prevLeft - newLeft;
+        if (Math.abs(delta) > 0.5) {
+          el.style.transition = "none";
+          el.style.transform = `translate3d(${delta}px, 0, 0)`;
+          void el.offsetWidth;
+          el.style.transition = "transform 170ms cubic-bezier(0.2, 0, 0, 1)";
+          el.style.transform = "translate3d(0, 0, 0)";
+        }
+      }
+    }
+
+    const ds = dragStateRef.current;
+    const prevVisLeft = draggedVisualLeftRef.current;
+    if (ds && ds.moved && prevVisLeft !== null) {
+      draggedVisualLeftRef.current = null;
+      const el = tabElMapRef.current.get(ds.id);
+      if (el) {
+        el.style.transition = "none";
+        el.style.transform = "translate3d(0, 0, 0)";
+        const naturalLeft = el.getBoundingClientRect().left;
+        const offset = prevVisLeft - naturalLeft;
+        ds.originX = ds.lastClientX - offset;
+        el.style.transform = `translate3d(${offset}px, 0, 0)`;
+      }
+    }
+  }, [orderedIds, groups]);
+
   const moveTab = (sourceId: string, targetId: string) => {
     if (sourceId === targetId) return;
     const base = [...orderedIdsRef.current];
     const fromIdx = base.indexOf(sourceId);
     const toIdx = base.indexOf(targetId);
     if (fromIdx === -1 || toIdx === -1) return;
+
+    captureFlipSnapshot(sourceId);
+    const draggedEl = tabElMapRef.current.get(sourceId);
+    if (draggedEl) {
+      draggedVisualLeftRef.current = draggedEl.getBoundingClientRect().left;
+    }
+
     base.splice(fromIdx, 1);
     base.splice(toIdx, 0, sourceId);
     setTabOrder(base);
@@ -140,6 +198,7 @@ export function SessionTabStrip({
   };
 
   const assignToGroup = (sourceId: string, groupId: string) => {
+    captureFlipSnapshot(sourceId);
     setGroups((prev) =>
       prev
         .map((g) => {
@@ -154,6 +213,7 @@ export function SessionTabStrip({
   };
 
   const removeFromGroup = (memberId: string) => {
+    captureFlipSnapshot();
     setGroups((prev) =>
       prev
         .map((g) => ({
@@ -217,6 +277,7 @@ export function SessionTabStrip({
           break;
         case "group-ungroup":
           if (ev.targetId) {
+            captureFlipSnapshot();
             setGroups((prev) => prev.filter((g) => g.id !== ev.targetId));
           }
           break;
@@ -255,33 +316,52 @@ export function SessionTabStrip({
     };
   }, []);
 
-  // Smooth Chrome-style live Pointer Events drag-and-drop (immune to Tauri window drag-region!)
+  // Chrome-style 60FPS smooth Pointer Events drag (dragged tab tracks cursor, siblings slide with FLIP)
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       const ds = dragStateRef.current;
       if (!ds) return;
-      if (!ds.moved && Math.abs(e.clientX - ds.startX) > 5) {
+      ds.lastClientX = e.clientX;
+      const dx = e.clientX - ds.originX;
+
+      if (!ds.moved && Math.abs(dx) > 4) {
         ds.moved = true;
         setDraggingId(ds.id);
       }
       if (!ds.moved) return;
 
-      const els = document.elementsFromPoint(e.clientX, e.clientY);
-      const tabEl = els.find((el) => el.hasAttribute("data-session-tab-id"));
-      const grpEl = els.find((el) => el.hasAttribute("data-session-group-id"));
+      const draggedEl = tabElMapRef.current.get(ds.id);
+      if (draggedEl) {
+        draggedEl.style.transition = "none";
+        draggedEl.style.transform = `translate3d(${dx}px, 0, 0)`;
 
-      if (tabEl) {
-        const targetId = tabEl.getAttribute("data-session-tab-id");
-        setHoverGroupId(null);
-        if (targetId && targetId !== ds.id) {
-          moveTab(ds.id, targetId);
+        // Check midpoint crossing against sibling tabs for smooth swap
+        const dragRect = draggedEl.getBoundingClientRect();
+        const dragCenter = dragRect.left + dragRect.width / 2;
+        const curOrder = orderedIdsRef.current;
+        const dragIdx = curOrder.indexOf(ds.id);
+
+        for (const [otherId, otherEl] of tabElMapRef.current.entries()) {
+          if (otherId === ds.id) continue;
+          const otherRect = otherEl.getBoundingClientRect();
+          const otherMid = otherRect.left + otherRect.width / 2;
+          const otherIdx = curOrder.indexOf(otherId);
+          if (otherIdx === -1 || dragIdx === -1) continue;
+
+          if (dragIdx < otherIdx && dragCenter > otherMid) {
+            moveTab(ds.id, otherId);
+            break;
+          } else if (dragIdx > otherIdx && dragCenter < otherMid) {
+            moveTab(ds.id, otherId);
+            break;
+          }
         }
-      } else if (grpEl) {
-        const gid = grpEl.getAttribute("data-session-group-id");
-        setHoverGroupId(gid);
-      } else {
-        setHoverGroupId(null);
       }
+
+      // Highlight group pill when hovering over it
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      const grpEl = els.find((el) => el.hasAttribute("data-session-group-id"));
+      setHoverGroupId(grpEl ? grpEl.getAttribute("data-session-group-id") : null);
     };
 
     const onPointerUp = (e: PointerEvent) => {
@@ -289,12 +369,18 @@ export function SessionTabStrip({
       if (!ds) return;
       dragStateRef.current = null;
 
+      const draggedEl = tabElMapRef.current.get(ds.id);
       if (ds.moved) {
         const els = document.elementsFromPoint(e.clientX, e.clientY);
         const grpEl = els.find((el) => el.hasAttribute("data-session-group-id"));
         if (grpEl) {
           const gid = grpEl.getAttribute("data-session-group-id");
           if (gid) assignToGroup(ds.id, gid);
+        }
+        if (draggedEl) {
+          draggedEl.style.transition =
+            "transform 150ms cubic-bezier(0.2, 0, 0, 1)";
+          draggedEl.style.transform = "translate3d(0, 0, 0)";
         }
       } else {
         onSelect(ds.id);
@@ -343,7 +429,11 @@ export function SessionTabStrip({
     }).catch(() => {});
   };
 
-  const openTabMenu = (e: React.MouseEvent, rid: string, inGroupId: string | null) => {
+  const openTabMenu = (
+    e: React.MouseEvent,
+    rid: string,
+    inGroupId: string | null
+  ) => {
     e.preventDefault();
     e.stopPropagation();
     if (!isTauri()) return;
@@ -390,13 +480,25 @@ export function SessionTabStrip({
     return (
       <div
         key={rid}
+        ref={(node) => {
+          if (node) {
+            tabElMapRef.current.set(rid, node);
+          } else {
+            tabElMapRef.current.delete(rid);
+          }
+        }}
         data-session-tab-id={rid}
         onMouseDown={(e) => e.stopPropagation()}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           if ((e.target as HTMLElement).closest("button")) return;
           e.stopPropagation();
-          dragStateRef.current = { id: rid, startX: e.clientX, moved: false };
+          dragStateRef.current = {
+            id: rid,
+            originX: e.clientX,
+            lastClientX: e.clientX,
+            moved: false,
+          };
         }}
         onContextMenu={(e) => openTabMenu(e, rid, group?.id ?? null)}
         title="Потяните для смены порядка • ПКМ — меню вкладки"
@@ -405,11 +507,11 @@ export function SessionTabStrip({
             ? { borderBottomColor: group.color, borderBottomWidth: 2 }
             : undefined
         }
-        className={`flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg text-xs cursor-grab active:cursor-grabbing select-none border transition-colors ${
+        className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg text-xs cursor-grab active:cursor-grabbing select-none border will-change-transform ${
           isActiveTab
             ? "bg-[#15181d] text-white gx-accent-border"
             : "bg-[#0e1014] text-zinc-400 border-zinc-800/80 hover:text-zinc-200"
-        } ${isDragging ? "ring-1 ring-[var(--accent)] scale-[1.03] z-10" : ""}`}
+        } ${isDragging ? "z-30 shadow-lg ring-1 ring-[var(--accent)]" : ""}`}
       >
         {isDef ? (
           <Globe className="w-3 h-3 text-zinc-400 shrink-0" />

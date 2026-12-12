@@ -28,16 +28,19 @@ const GROUP_COLORS = [
 
 export function TabContextMenuPopup() {
   const [ctx, setCtx] = useState<TabContextMenuPayload | null>(null);
+  const [confirmClose, setConfirmClose] = useState(false);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     onTabContextRefresh((payload) => {
+      setConfirmClose(false);
       setCtx(payload);
     }).then((fn) => {
       unlisten = fn;
     });
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        setConfirmClose(false);
         tabContextMenuAction({ action: "close-menu" }).catch(() => {});
       }
     };
@@ -49,6 +52,7 @@ export function TabContextMenuPopup() {
   }, []);
 
   const send = (payload: TabContextActionPayload) => {
+    setConfirmClose(false);
     tabContextMenuAction(payload).catch(() => {});
   };
 
@@ -125,13 +129,23 @@ export function TabContextMenuPopup() {
 
           <button
             type="button"
-            onClick={() =>
-              send({ action: "group-close-all", targetId: ctx.targetId })
-            }
-            className="w-full px-2.5 py-1.5 rounded-lg hover:bg-red-950/70 text-red-400 flex items-center gap-2 cursor-pointer text-left"
+            onClick={() => {
+              if (!confirmClose) {
+                setConfirmClose(true);
+              } else {
+                send({ action: "group-close-all", targetId: ctx.targetId });
+              }
+            }}
+            className={`w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 cursor-pointer text-left transition-colors ${
+              confirmClose
+                ? "bg-red-600/90 hover:bg-red-600 text-white font-semibold"
+                : "hover:bg-red-950/70 text-red-400"
+            }`}
           >
             <Trash2 className="w-3.5 h-3.5 shrink-0" />
-            <span>Закрыть группу</span>
+            <span>
+              {confirmClose ? "Точно закрыть все?" : "Закрыть группу"}
+            </span>
           </button>
         </>
       ) : (

@@ -440,7 +440,7 @@ async fn launch_profile(
             custom_proxy: String::new(),
             notes: String::new(),
             created_at: String::new(),
-            fingerprint: generate_fingerprint("windows"),
+            fingerprint: camoufox::generate_fingerprint("windows"),
         }
     } else {
         state

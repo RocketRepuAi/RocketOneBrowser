@@ -373,7 +373,7 @@ fn sanitize_tile_url(raw: &str) -> Option<String> {
 }
 
 async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String> {
-    let mut buf = vec![0u8; 32 * 1024];
+    let mut buf = [0u8; 8192];
     let n = stream.read(&mut buf).await.map_err(|e| e.to_string())?;
     if n == 0 {
         return Ok(());
@@ -412,25 +412,46 @@ async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("profile="))
                 .unwrap_or("");
-            let recording = state.automation_bridge.is_recording_for(profile_id).await;
-            if let Some(cmd) = state.automation_bridge.take_pending(profile_id).await {
-                let body = serde_json::json!({
+            let client_was_recording = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("rec="))
+                .map(|v| v == "1")
+                .unwrap_or(false);
+
+            // Event-driven long-poll: if idle (no command & recording state unchanged), wait up to 20s
+            // on Notify so idle profiles send ~1 request/20s instead of hammering Firefox every 450ms!
+            let mut cmd = state.automation_bridge.take_pending(profile_id).await;
+            let mut recording = state.automation_bridge.is_recording_for(profile_id).await;
+            if cmd.is_none() && recording == client_was_recording {
+                let wait_dur = if recording {
+                    std::time::Duration::from_millis(800)
+                } else {
+                    std::time::Duration::from_secs(20)
+                };
+                let _ = tokio::time::timeout(
+                    wait_dur,
+                    state.automation_bridge.notify.notified(),
+                )
+                .await;
+                cmd = state.automation_bridge.take_pending(profile_id).await;
+                recording = state.automation_bridge.is_recording_for(profile_id).await;
+            }
+
+            let body = if let Some(cmd) = cmd {
+                serde_json::json!({
                     "cmdId": cmd.cmd_id,
                     "step": cmd.step,
                     "recording": recording,
                 })
-                .to_string();
-                write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body)
-                    .await;
+                .to_string()
             } else {
-                let body = serde_json::json!({
+                serde_json::json!({
                     "cmdId": serde_json::Value::Null,
                     "recording": recording,
                 })
-                .to_string();
-                write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body)
-                    .await;
-            }
+                .to_string()
+            };
+            write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body).await;
         } else if method == "POST" && path == "/api/automation/result" {
             let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
             if let Ok(res) =

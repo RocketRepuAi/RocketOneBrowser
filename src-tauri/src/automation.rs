@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, Notify};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +134,8 @@ pub struct AutomationBridge {
     waiters: Mutex<HashMap<String, oneshot::Sender<BridgeCommandResult>>>,
     /// Profile currently recording user actions (Stage 2 Macro Recorder)
     recording_profile: Mutex<Option<String>>,
+    /// Event-driven wakeup for idle long-polling Camoufox agents (zero idle CPU/IPC overhead)
+    pub notify: Arc<Notify>,
     pub cancel_flag: Arc<AtomicBool>,
     pub is_running: Arc<AtomicBool>,
 }
@@ -144,6 +146,7 @@ impl AutomationBridge {
             pending: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
             recording_profile: Mutex::new(None),
+            notify: Arc::new(Notify::new()),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             is_running: Arc::new(AtomicBool::new(false)),
         }
@@ -151,6 +154,7 @@ impl AutomationBridge {
 
     pub async fn set_recording(&self, profile_id: Option<String>) {
         *self.recording_profile.lock().await = profile_id;
+        self.notify.notify_waiters();
     }
 
     pub async fn is_recording_for(&self, profile_id: &str) -> bool {
@@ -193,6 +197,7 @@ impl AutomationBridge {
                 step,
             },
         );
+        self.notify.notify_waiters();
 
         let wait_limit = std::time::Duration::from_millis(timeout_ms.clamp(3000, 35_000));
         match tokio::time::timeout(wait_limit, rx).await {
@@ -227,6 +232,7 @@ impl AutomationBridge {
                 message: "Остановлено пользователем".to_string(),
             });
         }
+        self.notify.notify_waiters();
     }
 }
 

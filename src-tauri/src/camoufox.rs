@@ -996,37 +996,45 @@ function startRocketOneAutomationAgent(win) {{
     }}
   }}, true);
 
-  win.setInterval(async () => {{
-    if (busy || win.closed) return;
-    busy = true;
-    try {{
-      const resp = await win.fetch(
-        baseUrl + "/api/automation/poll?profile=" + encodeURIComponent(profileId),
-        {{ headers: {{ "X-RocketOne-Token": apiToken }} }}
-      );
-      if (resp.ok) {{
-        const data = await resp.json();
-        const wantRec = !!(data && data.recording);
-        if (wantRec && !isRecording) {{
-          isRecording = true;
-          lastRecordedUrl = "";
-          try {{ win.messageManager.addMessageListener("RocketOne:RecStep", onRecStepMsg); }} catch (e) {{}}
-          ensureRecorderAttached();
-        }} else if (wantRec && isRecording) {{
-          ensureRecorderAttached();
-        }} else if (!wantRec && isRecording) {{
-          isRecording = false;
-          lastRecordedUrl = "";
-          try {{ win.messageManager.removeMessageListener("RocketOne:RecStep", onRecStepMsg); }} catch (e) {{}}
-          try {{ win.messageManager.broadcastAsyncMessage("RocketOne:StopRec", {{}}); }} catch (e) {{}}
+  (async function pollLoop() {{
+    while (!win.closed) {{
+      try {{
+        const url =
+          baseUrl +
+          "/api/automation/poll?profile=" +
+          encodeURIComponent(profileId) +
+          "&rec=" +
+          (isRecording ? "1" : "0");
+        const resp = await win.fetch(url, {{
+          headers: {{ "X-RocketOne-Token": apiToken }}
+        }});
+        if (resp.ok) {{
+          const data = await resp.json();
+          const wantRec = !!(data && data.recording);
+          if (wantRec && !isRecording) {{
+            isRecording = true;
+            lastRecordedUrl = "";
+            try {{ win.messageManager.addMessageListener("RocketOne:RecStep", onRecStepMsg); }} catch (e) {{}}
+            ensureRecorderAttached();
+          }} else if (wantRec && isRecording) {{
+            ensureRecorderAttached();
+          }} else if (!wantRec && isRecording) {{
+            isRecording = false;
+            lastRecordedUrl = "";
+            try {{ win.messageManager.removeMessageListener("RocketOne:RecStep", onRecStepMsg); }} catch (e) {{}}
+            try {{ win.messageManager.broadcastAsyncMessage("RocketOne:StopRec", {{}}); }} catch (e) {{}}
+          }}
+          if (data && data.cmdId && data.step) {{
+            await executeStep(data.cmdId, data.step);
+          }}
+        }} else {{
+          await new Promise((r) => win.setTimeout(r, 1500));
         }}
-        if (data && data.cmdId && data.step) {{
-          await executeStep(data.cmdId, data.step);
-        }}
+      }} catch (e) {{
+        await new Promise((r) => win.setTimeout(r, 1500));
       }}
-    }} catch (e) {{}}
-    busy = false;
-  }}, 450);
+    }}
+  }})();
 }}
 "##
     );

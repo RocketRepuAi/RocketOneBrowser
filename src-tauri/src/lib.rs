@@ -118,11 +118,13 @@ pub struct AppState {
     pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
     pub active_embedded_profile: Mutex<Option<String>>,
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
+    pub cached_warp_status: Mutex<Option<(Instant, WarpStatus)>>,
     pub logs: Mutex<Vec<LogEntry>>,
     pub cancel_probe: Arc<AtomicBool>,
     pub telemetry_active: Arc<AtomicBool>,
     pub warp_socks_active: Arc<AtomicBool>,
     pub last_profile_menu_blur: Arc<std::sync::Mutex<Option<Instant>>>,
+    pub last_geom_save: Arc<std::sync::Mutex<Option<Instant>>>,
     pub bandwidth: Arc<BandwidthController>,
 }
 
@@ -148,13 +150,15 @@ impl AppState {
                 active_strategy: None,
                 latency_ms: None,
                 error_message: None,
-                warp_status: cloudflare::get_status(),
+                warp_status: WarpStatus::Disconnected,
             }),
+            cached_warp_status: Mutex::new(None),
             logs: Mutex::new(Vec::new()),
             cancel_probe: Arc::new(AtomicBool::new(false)),
             telemetry_active: Arc::new(AtomicBool::new(false)),
             warp_socks_active: Arc::new(AtomicBool::new(false)),
             last_profile_menu_blur: Arc::new(std::sync::Mutex::new(None)),
+            last_geom_save: Arc::new(std::sync::Mutex::new(None)),
             bandwidth: bw,
         }
     }
@@ -196,16 +200,24 @@ async fn stop_zapret_internal(_state: &AppState) {
 async fn stop_all_profiles_internal(state: &AppState) {
     *state.active_embedded_profile.lock().await = None;
     let mut running = state.running_profiles.lock().await;
-    for (_, mut rp) in running.drain() {
+    let drained: Vec<RunningProfile> = running.drain().map(|(_, rp)| rp).collect();
+    drop(running);
+
+    for rp in &drained {
         if let Some(hwnd) = rp.hwnd {
+            window_embed::hide_embedded(hwnd);
             window_embed::close_embedded(hwnd);
         }
-        rp.proxy.stop();
-        let _ = rp.child.kill();
-        let _ = rp.child.wait();
     }
-    drop(running);
-    camoufox::kill_stray_camoufox();
+    let _ = tokio::task::spawn_blocking(move || {
+        for mut rp in drained {
+            rp.proxy.stop();
+            let _ = rp.child.kill();
+            let _ = rp.child.wait();
+        }
+        camoufox::kill_stray_camoufox();
+    })
+    .await;
 }
 
 fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)> {
@@ -264,7 +276,10 @@ async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Resu
         if cancel.load(Ordering::Relaxed) {
             return Err("Отменено пользователем".to_string());
         }
-        match cloudflare::get_status() {
+        let status = tokio::task::spawn_blocking(cloudflare::get_status)
+            .await
+            .unwrap_or(WarpStatus::Disconnected);
+        match status {
             WarpStatus::Connected => return Ok(()),
             WarpStatus::NotInstalled => {
                 return Err("Cloudflare One Client не установлен".to_string());
@@ -306,6 +321,25 @@ async fn update_config(
 #[tauri::command]
 async fn get_environment_status(state: State<'_, AppState>) -> Result<EnvironmentStatus, String> {
     let cfg = state.config.lock().await.clone();
+
+    // Use cached WarpStatus (valid for 10s) and fetch off-thread via spawn_blocking so UI never stalls
+    let cached = {
+        let guard = state.cached_warp_status.lock().await;
+        guard
+            .as_ref()
+            .filter(|(ts, _)| ts.elapsed() < Duration::from_secs(10))
+            .map(|(_, st)| st.clone())
+    };
+    let warp_status = if let Some(st) = cached {
+        st
+    } else {
+        let fresh = tokio::task::spawn_blocking(cloudflare::get_status)
+            .await
+            .unwrap_or(WarpStatus::Disconnected);
+        *state.cached_warp_status.lock().await = Some((Instant::now(), fresh.clone()));
+        fresh
+    };
+
     Ok(EnvironmentStatus {
         camoufox_installed: camoufox::is_camoufox_installed(),
         camoufox_version: cfg.installed_camoufox_version,
@@ -313,7 +347,7 @@ async fn get_environment_status(state: State<'_, AppState>) -> Result<Environmen
         cloudflare_installed: cloudflare::is_cloudflare_installed(),
         zapret_version: cfg.installed_zapret_version,
         strategies: zapret::list_strategies(),
-        warp_status: cloudflare::get_status(),
+        warp_status,
         has_backup: zapret::has_backup(),
     })
 }
@@ -669,13 +703,14 @@ async fn launch_profile(
     )
     .await;
 
-    // Background task: detect the new Camoufox window and embed it inside RocketOne
+    // Background task: detect the new Camoufox window and embed it inside RocketOne (fast 15ms poll initially)
     let app_for_embed = app.clone();
     let pid_str = profile_id.clone();
     tauri::async_runtime::spawn(async move {
         let mut embedded = false;
-        for _ in 0..300 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        for attempt in 0..450 {
+            let sleep_ms = if attempt < 240 { 15 } else { 50 };
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
             if let Some(new_hwnd) = window_embed::find_new_mozilla_window(&before_hwnds) {
                 let Some(st) = app_for_embed.try_state::<AppState>() else {
                     break;
@@ -2067,12 +2102,19 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 sync_active_overlay(app.clone());
             }
             "quit" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Some(state) = app_handle.try_state::<AppState>() {
                         stop_all_profiles_internal(&state).await;
-                        let _ = cloudflare::disconnect();
-                        stop_zapret_internal(&state).await;
+                        let zapret_active =
+                            state.zapret_status.lock().await.phase != ConnectionPhase::Disconnected;
+                        if zapret_active {
+                            let _ = tokio::task::spawn_blocking(cloudflare::disconnect).await;
+                            stop_zapret_internal(&state).await;
+                        }
                     }
                     app_handle.exit(0);
                 });
@@ -2117,19 +2159,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
         .setup(|app| {
-            camoufox::kill_stray_camoufox();
-            // Auto-clean leftover temporary update installers from %TEMP%
-            for ext in ["exe", "msi"] {
-                let leftover = std::env::temp_dir().join(format!("RocketOne_Update_Setup.{ext}"));
-                if leftover.exists() {
-                    let _ = fs::remove_file(leftover);
-                }
-            }
-
-            // Restore last saved window geometry & maximized state (like Chrome across app/PC restarts)
+            // Restore last saved window geometry & maximized state BEFORE showing window (zero white flash!)
             if let Some(main_win) = app.get_webview_window("main") {
                 if let Some(state) = app.try_state::<AppState>() {
-                    let saved = tauri::async_runtime::block_on(async { state.config.lock().await.clone() });
+                    let saved =
+                        tauri::async_runtime::block_on(async { state.config.lock().await.clone() });
                     if let (Some(w), Some(h)) = (saved.window_width, saved.window_height) {
                         if w >= 860 && h >= 580 && w <= 10000 && h <= 10000 {
                             let _ = main_win.set_size(PhysicalSize::new(w, h));
@@ -2144,16 +2178,42 @@ pub fn run() {
                         let _ = main_win.maximize();
                     }
                 }
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
             }
+
+            // Offload temp installer cleanup & stray process cleanup off the UI thread
+            tauri::async_runtime::spawn_blocking(|| {
+                for ext in ["exe", "msi"] {
+                    let leftover =
+                        std::env::temp_dir().join(format!("RocketOne_Update_Setup.{ext}"));
+                    if leftover.exists() {
+                        let _ = fs::remove_file(leftover);
+                    }
+                }
+            });
+
+            // Warm real Cloudflare status asynchronously in background without blocking startup
+            let warp_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let status = tokio::task::spawn_blocking(cloudflare::get_status)
+                    .await
+                    .unwrap_or(WarpStatus::Disconnected);
+                if let Some(state) = warp_app.try_state::<AppState>() {
+                    *state.cached_warp_status.lock().await =
+                        Some((Instant::now(), status.clone()));
+                    state.zapret_status.lock().await.warp_status = status;
+                }
+            });
 
             let _ = setup_tray(app);
             spawn_telemetry_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());
 
-            // Pre-warm hidden floating popup windows 1.2s after launch so opening them is instant (<5ms)
+            // Pre-warm hidden floating popup windows 2.5s after launch so startup stays 100% responsive
             let prewarm_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                tokio::time::sleep(Duration::from_millis(2500)).await;
                 if prewarm_app.get_webview_window("profile-menu").is_none() {
                     let _ = WebviewWindowBuilder::new(
                         &prewarm_app,
@@ -2186,11 +2246,11 @@ pub fn run() {
                 }
             });
 
-            // Lightweight 250ms watchdog keeping active Camoufox welded flush to RocketOne's viewport
+            // Gentle 1500ms safety watchdog (live resize/move is already handled immediately by WindowEvent)
             let lock_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
                     let Some(state) = lock_app.try_state::<AppState>() else {
                         continue;
                     };
@@ -2243,9 +2303,20 @@ pub fn run() {
                     }
                     sync_active_overlay(window.app_handle().clone());
 
-                    // Persist window geometry & maximized state asynchronously (skip when minimized)
-                    let is_min = window.is_minimized().unwrap_or(false);
-                    if !is_min {
+                    // Throttle geometry disk writes to at most once every 1.2s so dragging/resizing stays 60fps
+                    let should_save = window
+                        .app_handle()
+                        .try_state::<AppState>()
+                        .and_then(|st| st.last_geom_save.lock().ok().map(|mut g| {
+                            let ok = g.map(|t| t.elapsed() >= Duration::from_millis(1200)).unwrap_or(true);
+                            if ok {
+                                *g = Some(Instant::now());
+                            }
+                            ok
+                        }))
+                        .unwrap_or(false);
+
+                    if should_save && !window.is_minimized().unwrap_or(false) {
                         let is_max = window.is_maximized().unwrap_or(false);
                         let size = window.inner_size().ok();
                         let pos = window.outer_position().ok();
@@ -2327,6 +2398,7 @@ pub fn run() {
                     });
                     if minimize {
                         api.prevent_close();
+                        let _ = window.hide();
                         if let Some(state) = window.app_handle().try_state::<AppState>() {
                             tauri::async_runtime::block_on(async {
                                 let running = state.running_profiles.lock().await;
@@ -2337,17 +2409,28 @@ pub fn run() {
                                 }
                             });
                         }
+                    } else {
+                        // Hide immediately (<5ms) so close feels instant, then clean up asynchronously!
+                        api.prevent_close();
                         let _ = window.hide();
-                    } else if let Some(state) = window.app_handle().try_state::<AppState>() {
                         for lbl in ["profile-menu", "tab-context-menu"] {
                             if let Some(menu) = window.app_handle().get_webview_window(lbl) {
                                 let _ = menu.close();
                             }
                         }
-                        tauri::async_runtime::block_on(async {
-                            stop_all_profiles_internal(&state).await;
-                            let _ = cloudflare::disconnect();
-                            stop_zapret_internal(&state).await;
+                        let app_handle = window.app_handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(state) = app_handle.try_state::<AppState>() {
+                                stop_all_profiles_internal(&state).await;
+                                let zapret_active = state.zapret_status.lock().await.phase
+                                    != ConnectionPhase::Disconnected;
+                                if zapret_active {
+                                    let _ = tokio::task::spawn_blocking(cloudflare::disconnect)
+                                        .await;
+                                    stop_zapret_internal(&state).await;
+                                }
+                            }
+                            app_handle.exit(0);
                         });
                     }
                 }

@@ -191,6 +191,15 @@ export interface AutomationScenario {
   updatedAt: string;
 }
 
+export interface AutomationStepLog {
+  stepIndex: number;
+  repeat: number;
+  stepLabel: string;
+  status: "running" | "ok" | "error" | string;
+  detail: string;
+  durationMs: number;
+}
+
 export interface AutomationProgress {
   scenarioId: string;
   running: boolean;
@@ -201,5 +210,6 @@ export interface AutomationProgress {
   stepLabel: string;
   status: "running" | "done" | "cancelled" | "error" | string;
   message: string;
+  stepLogs?: AutomationStepLog[];
 }
 

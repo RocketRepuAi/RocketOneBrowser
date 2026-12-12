@@ -3,6 +3,8 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  CheckCircle2,
+  Circle,
   Clock,
   Copy,
   Download,
@@ -20,6 +22,7 @@ import {
   Upload,
   Workflow,
   X,
+  XCircle,
 } from "lucide-react";
 import { DEFAULT_BROWSER_ID } from "../api";
 import type {
@@ -35,10 +38,14 @@ interface AutomationViewProps {
   profiles: BrowserProfile[];
   runningProfileIds: string[];
   progress: AutomationProgress | null;
+  recordingScenarioId: string | null;
+  recordedCount: number;
   onSave: (scenario: AutomationScenario) => Promise<void>;
   onDelete: (scenarioId: string) => Promise<void>;
   onRun: (scenarioId: string) => Promise<void>;
   onCancel: () => Promise<void>;
+  onStartRecording: (scenario: AutomationScenario) => Promise<void>;
+  onStopRecording: () => Promise<void>;
   onLaunchProfile: (profileId: string) => Promise<void>;
 }
 
@@ -100,6 +107,42 @@ const STEP_KINDS: AutomationStepKind[] = [
   "key",
 ];
 
+function formatStepSummary(step: AutomationStep): string {
+  switch (step.kind) {
+    case "goto":
+      return step.url.trim() ? step.url.trim() : "Укажите адрес сайта";
+    case "wait":
+      return `${step.ms} мс (${(step.ms / 1000).toFixed(1)} сек)`;
+    case "waitFor":
+      return step.selector.trim()
+        ? `«${step.selector.trim()}»`
+        : "Укажите элемент";
+    case "click":
+      return step.selector.trim()
+        ? `«${step.selector.trim()}»`
+        : "Укажите кнопку или селектор";
+    case "type": {
+      const txt = step.text.trim();
+      const target = step.selector.trim();
+      if (txt && target) {
+        return `«${txt.slice(0, 26)}${txt.length > 26 ? "…" : ""}» → ${target}`;
+      }
+      return target || "Укажите поле и текст";
+    }
+    case "scroll":
+      if (step.scrollMode === "up") return `Вверх на ${step.pixels} px`;
+      if (step.scrollMode === "bottom") return "В самый низ страницы";
+      if (step.scrollMode === "top") return "В самый верх страницы";
+      if (step.scrollMode === "toElement")
+        return `До элемента ${step.selector.trim() || "…"}`;
+      return `Вниз на ${step.pixels} px`;
+    case "key":
+      return step.key === " " ? "Space" : step.key || "Enter";
+    default:
+      return step.kind;
+  }
+}
+
 function createEmptyStep(kind: AutomationStepKind): AutomationStep {
   return {
     id: `st_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
@@ -136,10 +179,14 @@ export function AutomationView({
   profiles,
   runningProfileIds,
   progress,
+  recordingScenarioId,
+  recordedCount,
   onSave,
   onDelete,
   onRun,
   onCancel,
+  onStartRecording,
+  onStopRecording,
   onLaunchProfile,
 }: AutomationViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(
@@ -157,28 +204,49 @@ export function AutomationView({
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
 
-  // Sync selection if scenarios list changes
+  // Keep draft synced when scenarios change externally (e.g., Macro Recorder appended steps!)
   useEffect(() => {
     if (!selectedId && scenarios.length > 0) {
       setSelectedId(scenarios[0].id);
       setDraft(structuredClone(scenarios[0]));
       setDirty(false);
-    } else if (selectedId && !scenarios.some((s) => s.id === selectedId)) {
-      const next = scenarios[0] ?? null;
-      setSelectedId(next?.id ?? null);
-      setDraft(next ? structuredClone(next) : null);
-      setDirty(false);
+      return;
     }
-  }, [scenarios, selectedId]);
+    if (selectedId) {
+      const latest = scenarios.find((s) => s.id === selectedId);
+      if (!latest) {
+        const next = scenarios[0] ?? null;
+        setSelectedId(next?.id ?? null);
+        setDraft(next ? structuredClone(next) : null);
+        setDirty(false);
+      } else if (!dirty) {
+        setDraft(structuredClone(latest));
+      }
+    }
+  }, [scenarios, selectedId, dirty]);
 
   const isRunning = Boolean(progress?.running);
   const isThisRunning = isRunning && progress?.scenarioId === draft?.id;
+  const isThisRecording = Boolean(
+    draft && recordingScenarioId === draft.id
+  );
 
   const targetIsOpen = useMemo(() => {
     if (!draft) return false;
     const pid = draft.targetProfileId || DEFAULT_BROWSER_ID;
     return runningProfileIds.includes(pid);
   }, [draft, runningProfileIds]);
+
+  const latestStepStatusByIdx = useMemo(() => {
+    const map = new Map<number, "running" | "ok" | "error">();
+    if (!draft || !progress || progress.scenarioId !== draft.id) return map;
+    for (const log of progress.stepLogs ?? []) {
+      if (log.status === "ok" || log.status === "error" || log.status === "running") {
+        map.set(log.stepIndex, log.status);
+      }
+    }
+    return map;
+  }, [draft, progress]);
 
   const selectScenario = (sc: AutomationScenario) => {
     setSelectedId(sc.id);
@@ -282,6 +350,24 @@ export function AutomationView({
     }
   };
 
+  const handleToggleRecord = async () => {
+    if (!draft) return;
+    setErrorMsg(null);
+    try {
+      if (isThisRecording) {
+        await onStopRecording();
+      } else {
+        if (dirty) {
+          await onSave(draft);
+          setDirty(false);
+        }
+        await onStartRecording(draft);
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
   const handleExportJson = async () => {
     if (!draft) return;
     const json = JSON.stringify(draft, null, 2);
@@ -310,7 +396,9 @@ export function AutomationView({
         ? parsed.steps
         : null;
       if (!rawSteps || rawSteps.length === 0) {
-        setImportError("JSON должен содержать поле steps (массив шагов) или сам быть массивом шагов");
+        setImportError(
+          "JSON должен содержать поле steps (массив шагов) или сам быть массивом шагов"
+        );
         return;
       }
       const normalizedSteps: AutomationStep[] = rawSteps.map(
@@ -326,10 +414,14 @@ export function AutomationView({
       const imported: AutomationScenario = {
         id: `auto_${Date.now()}`,
         name:
-          (!Array.isArray(parsed) && typeof parsed.name === "string" && parsed.name.trim()) ||
+          (!Array.isArray(parsed) &&
+            typeof parsed.name === "string" &&
+            parsed.name.trim()) ||
           "Импортированный сценарий",
         description:
-          (!Array.isArray(parsed) && typeof parsed.description === "string" && parsed.description) ||
+          (!Array.isArray(parsed) &&
+            typeof parsed.description === "string" &&
+            parsed.description) ||
           "",
         targetProfileId: DEFAULT_BROWSER_ID,
         repeatCount:
@@ -398,6 +490,7 @@ export function AutomationView({
             scenarios.map((sc) => {
               const active = sc.id === selectedId;
               const runningThis = isRunning && progress?.scenarioId === sc.id;
+              const recThis = recordingScenarioId === sc.id;
               return (
                 <button
                   key={sc.id}
@@ -413,9 +506,11 @@ export function AutomationView({
                     <span className="text-xs font-semibold text-zinc-100 truncate">
                       {sc.name}
                     </span>
-                    {runningThis && (
+                    {recThis ? (
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+                    ) : runningThis ? (
                       <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                    )}
+                    ) : null}
                   </div>
                   <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
                     <span>{sc.steps.length} шагов</span>
@@ -469,7 +564,7 @@ export function AutomationView({
                   />
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <button
                     type="button"
                     onClick={handleExportJson}
@@ -534,6 +629,28 @@ export function AutomationView({
                     </button>
                   )}
 
+                  {/* Stage 2: Macro Recorder button */}
+                  <button
+                    type="button"
+                    onClick={handleToggleRecord}
+                    disabled={isRunning}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-40 ${
+                      isThisRecording
+                        ? "bg-red-600 text-white hover:bg-red-500"
+                        : "bg-red-500/15 text-red-300 border border-red-500/35 hover:bg-red-500/25"
+                    }`}
+                    title="Записать ваши клики, ввод текста, переходы и прокрутку прямо со страницы браузера"
+                  >
+                    <Circle
+                      className={`w-3 h-3 fill-current ${
+                        isThisRecording ? "animate-pulse" : ""
+                      }`}
+                    />
+                    {isThisRecording
+                      ? `Стоп записи (${recordedCount})`
+                      : "Записать"}
+                  </button>
+
                   {isThisRunning ? (
                     <button
                       type="button"
@@ -547,7 +664,11 @@ export function AutomationView({
                     <button
                       type="button"
                       onClick={handleRun}
-                      disabled={isRunning || draft.steps.length === 0}
+                      disabled={
+                        isRunning ||
+                        Boolean(recordingScenarioId) ||
+                        draft.steps.length === 0
+                      }
                       className="px-4 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-white hover:opacity-90 disabled:opacity-40 flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
@@ -569,7 +690,9 @@ export function AutomationView({
                     className="bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-200 outline-none focus:border-zinc-600"
                   >
                     <option value={DEFAULT_BROWSER_ID}>
-                      {runningProfileIds.includes(DEFAULT_BROWSER_ID) ? "● " : "○ "}
+                      {runningProfileIds.includes(DEFAULT_BROWSER_ID)
+                        ? "● "
+                        : "○ "}
                       Без профиля (основной)
                     </option>
                     {profiles.map((p) => (
@@ -632,9 +755,10 @@ export function AutomationView({
                 </div>
               )}
 
+              {/* Live progress + detailed per-step execution report */}
               {progress && progress.scenarioId === draft.id && (
                 <div
-                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex flex-col gap-1.5 ${
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs flex flex-col gap-2 ${
                     progress.status === "running"
                       ? "gx-accent-soft gx-accent-border text-zinc-100"
                       : progress.status === "done"
@@ -651,7 +775,9 @@ export function AutomationView({
                         : progress.message}
                     </span>
                     {progress.status === "running" && (
-                      <span className="text-[11px] opacity-80">Выполняется…</span>
+                      <span className="text-[11px] opacity-80">
+                        Выполняется…
+                      </span>
                     )}
                   </div>
                   {progress.status === "running" && progress.totalSteps > 0 && (
@@ -668,6 +794,37 @@ export function AutomationView({
                       />
                     </div>
                   )}
+                  {progress.stepLogs && progress.stepLogs.length > 0 && (
+                    <div className="max-h-28 overflow-y-auto space-y-1 pt-1 border-t border-white/10">
+                      {progress.stepLogs.map((log, i) => (
+                        <div
+                          key={`${log.repeat}_${log.stepIndex}_${i}`}
+                          className="flex items-center justify-between gap-2 text-[11px] leading-snug"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {log.status === "ok" ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                            ) : log.status === "error" ? (
+                              <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                            ) : (
+                              <span className="w-2 h-2 rounded-full gx-accent-bg animate-pulse shrink-0 mx-0.5" />
+                            )}
+                            <span className="font-medium text-zinc-100 truncate">
+                              #{log.stepIndex + 1} {log.stepLabel}
+                            </span>
+                            <span className="text-zinc-400 truncate">
+                              — {log.detail}
+                            </span>
+                          </div>
+                          {log.durationMs > 0 && (
+                            <span className="text-zinc-500 font-mono shrink-0">
+                              {log.durationMs} мс
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -675,8 +832,11 @@ export function AutomationView({
             {/* Steps canvas */}
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
               {draft.steps.length === 0 ? (
-                <div className="border border-dashed border-zinc-800 rounded-2xl p-8 text-center text-xs text-zinc-500">
-                  В сценарии пока нет шагов. Добавьте первый блок с помощью панели ниже.
+                <div className="border border-dashed border-zinc-800 rounded-2xl p-8 text-center text-xs text-zinc-500 space-y-1">
+                  <div>В сценарии пока нет шагов.</div>
+                  <div>
+                    Нажмите «Записать» сверху, чтобы записать действия прямо на сайте, или добавьте блок ниже.
+                  </div>
                 </div>
               ) : (
                 draft.steps.map((step, idx) => {
@@ -687,6 +847,7 @@ export function AutomationView({
                   ) as AutomationStepKind;
                   const meta = STEP_META[kind];
                   const Icon = meta.icon;
+                  const stepStatus = latestStepStatusByIdx.get(idx);
                   const isActiveStep =
                     isThisRunning && progress?.currentStepIndex === idx;
 
@@ -696,6 +857,8 @@ export function AutomationView({
                       className={`rounded-xl border p-3 transition ${
                         isActiveStep
                           ? "gx-accent-soft gx-accent-border shadow-lg"
+                          : stepStatus === "error"
+                          ? "bg-red-950/20 border-red-500/40"
                           : "bg-[#111318]/90 border-zinc-800/80 hover:border-zinc-700/80"
                       }`}
                     >
@@ -710,14 +873,27 @@ export function AutomationView({
                             <Icon className="w-3 h-3" />
                             {meta.label}
                           </span>
+
+                          {/* Dynamic live summary that always updates when parameters change */}
+                          <span className="text-xs font-medium text-zinc-200 truncate">
+                            {formatStepSummary(step)}
+                          </span>
+
+                          {stepStatus === "ok" && (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          )}
+                          {stepStatus === "error" && (
+                            <XCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                          )}
+
                           <input
                             type="text"
                             value={step.label}
                             onChange={(e) =>
                               updateStep(idx, { label: e.target.value })
                             }
-                            placeholder="Комментарий к шагу..."
-                            className="bg-transparent text-xs text-zinc-300 placeholder:text-zinc-600 outline-none flex-1 min-w-[100px]"
+                            placeholder="Заметка..."
+                            className="ml-auto bg-zinc-950/50 border border-zinc-800/60 focus:border-zinc-600 rounded-md px-2 py-0.5 text-[11px] text-zinc-300 placeholder:text-zinc-600 outline-none w-36 shrink-0"
                           />
                         </div>
 
@@ -764,7 +940,9 @@ export function AutomationView({
                         <input
                           type="text"
                           value={step.url}
-                          onChange={(e) => updateStep(idx, { url: e.target.value })}
+                          onChange={(e) =>
+                            updateStep(idx, { url: e.target.value })
+                          }
                           placeholder="https://example.com"
                           className="w-full bg-zinc-950/90 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 outline-none focus:border-zinc-600 font-mono"
                         />
@@ -772,7 +950,9 @@ export function AutomationView({
 
                       {kind === "wait" && (
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs text-zinc-400">Задержка (мс):</span>
+                          <span className="text-xs text-zinc-400">
+                            Задержка (мс):
+                          </span>
                           <input
                             type="number"
                             min={50}
@@ -826,7 +1006,9 @@ export function AutomationView({
                           />
                           {kind === "waitFor" && (
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[11px] text-zinc-500">Таймаут:</span>
+                              <span className="text-[11px] text-zinc-500">
+                                Таймаут:
+                              </span>
                               <input
                                 type="number"
                                 min={1000}
@@ -843,7 +1025,9 @@ export function AutomationView({
                                 }
                                 className="w-20 bg-zinc-950/90 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-zinc-200 outline-none"
                               />
-                              <span className="text-[11px] text-zinc-500">мс</span>
+                              <span className="text-[11px] text-zinc-500">
+                                мс
+                              </span>
                             </div>
                           )}
                         </div>
@@ -860,7 +1044,9 @@ export function AutomationView({
                               className="bg-zinc-950/90 border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-zinc-200 outline-none"
                             >
                               <option value="css">CSS-селектор</option>
-                              <option value="text">По подписи / placeholder</option>
+                              <option value="text">
+                                По подписи / placeholder
+                              </option>
                             </select>
                             <input
                               type="text"
@@ -891,7 +1077,9 @@ export function AutomationView({
                                 type="checkbox"
                                 checked={step.clearFirst}
                                 onChange={(e) =>
-                                  updateStep(idx, { clearFirst: e.target.checked })
+                                  updateStep(idx, {
+                                    clearFirst: e.target.checked,
+                                  })
                                 }
                               />
                               Очистить
@@ -901,7 +1089,9 @@ export function AutomationView({
                                 type="checkbox"
                                 checked={step.pressEnter}
                                 onChange={(e) =>
-                                  updateStep(idx, { pressEnter: e.target.checked })
+                                  updateStep(idx, {
+                                    pressEnter: e.target.checked,
+                                  })
                                 }
                               />
                               Enter
@@ -944,7 +1134,9 @@ export function AutomationView({
                                 }
                                 className="w-24 bg-zinc-950/90 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-zinc-200 outline-none"
                               />
-                              <span className="text-[11px] text-zinc-500">px</span>
+                              <span className="text-[11px] text-zinc-500">
+                                px
+                              </span>
                             </div>
                           )}
                           {step.scrollMode === "toElement" && (
@@ -963,10 +1155,14 @@ export function AutomationView({
 
                       {kind === "key" && (
                         <div className="flex items-center gap-2">
-                          <span className="text-xs text-zinc-400">Клавиша:</span>
+                          <span className="text-xs text-zinc-400">
+                            Клавиша:
+                          </span>
                           <select
                             value={step.key || "Enter"}
-                            onChange={(e) => updateStep(idx, { key: e.target.value })}
+                            onChange={(e) =>
+                              updateStep(idx, { key: e.target.value })
+                            }
                             className="bg-zinc-950/90 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-200 outline-none"
                           >
                             <option value="Enter">Enter</option>
@@ -987,7 +1183,9 @@ export function AutomationView({
 
             {/* Bottom quick-add blocks bar */}
             <div className="p-3 border-t border-zinc-800/80 bg-[#0b0d10]/95 flex flex-wrap items-center gap-1.5 shrink-0">
-              <span className="text-[11px] text-zinc-500 mr-1">+ Добавить шаг:</span>
+              <span className="text-[11px] text-zinc-500 mr-1">
+                + Добавить шаг:
+              </span>
               {STEP_KINDS.map((kind) => {
                 const meta = STEP_META[kind];
                 const Icon = meta.icon;
@@ -1025,7 +1223,10 @@ export function AutomationView({
               </button>
             </div>
             <p className="text-xs text-zinc-400">
-              Вставьте JSON, экспортированный из RocketOne или сгенерированный ИИ-ассистентом (объект со списком <code className="text-zinc-200">steps</code> или просто массив шагов).
+              Вставьте JSON, экспортированный из RocketOne или сгенерированный
+              ИИ-ассистентом (объект со списком{" "}
+              <code className="text-zinc-200">steps</code> или просто массив
+              шагов).
             </p>
             <textarea
               rows={9}

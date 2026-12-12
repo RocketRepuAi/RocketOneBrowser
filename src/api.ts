@@ -5,6 +5,7 @@ import type {
   AppReleaseInfo,
   AutomationProgress,
   AutomationScenario,
+  AutomationStep,
   BrowserProfile,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
@@ -223,4 +224,21 @@ export const onAutomationProgress = (
   cb: (progress: AutomationProgress) => void
 ): Promise<UnlistenFn> =>
   listen<AutomationProgress>("automation-progress", (e) => cb(e.payload));
+
+export const startAutomationRecording = (profileId: string) =>
+  invoke<void>("start_automation_recording", { profileId });
+export const stopAutomationRecording = () =>
+  invoke<void>("stop_automation_recording");
+export const onAutomationRecordedStep = (
+  cb: (step: AutomationStep) => void
+): Promise<UnlistenFn> =>
+  listen<AutomationStep>("automation-recorded-step", (e) => cb(e.payload));
+
+// Native Rust window controls (always reliable in windowed & maximized modes)
+export const windowMinimize = () => invoke<void>("window_minimize");
+export const windowToggleMaximize = () =>
+  invoke<void>("window_toggle_maximize");
+export const windowClose = () => invoke<void>("window_close");
+export const windowStartDragging = () => invoke<void>("window_start_dragging");
+
 

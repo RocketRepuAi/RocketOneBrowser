@@ -5,6 +5,8 @@ import {
   isTauri,
   onTabContextAction,
   openTabContextMenu,
+  windowStartDragging,
+  windowToggleMaximize,
 } from "../api";
 import type { BrowserProfile } from "../types";
 
@@ -661,7 +663,18 @@ export function SessionTabStrip({
       )}
 
       {/* Remaining empty space remains draggable as native window titlebar */}
-      <div data-tauri-drag-region className="flex-1 min-w-[16px] h-full" />
+      <div
+        data-tauri-drag-region
+        onMouseDown={(e) => {
+          if (e.button === 0 && e.detail === 1 && isTauri()) {
+            windowStartDragging().catch(() => {});
+          }
+        }}
+        onDoubleClick={() => {
+          if (isTauri()) windowToggleMaximize().catch(() => {});
+        }}
+        className="flex-1 min-w-[28px] h-full"
+      />
     </div>
   );
 }

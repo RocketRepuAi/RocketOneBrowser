@@ -740,6 +740,251 @@ function startRocketOneAutomationAgent(win) {{
     }}
   }}
 
+  async function postRecordedStep(step) {{
+    try {{
+      await win.fetch(baseUrl + "/api/automation/recorded-step", {{
+        method: "POST",
+        headers: {{
+          "Content-Type": "application/json",
+          "X-RocketOne-Token": apiToken
+        }},
+        body: JSON.stringify(step)
+      }});
+    }} catch (e) {{}}
+  }}
+
+  function buildRecorderFrameScript() {{
+    return `(function() {{
+      try {{
+        if (!content || !content.document) return;
+        const doc = content.document;
+        if (content.__rocketOneRecActive) return;
+        content.__rocketOneRecActive = true;
+
+        function ensureBadge() {{
+          if (!doc.body || doc.getElementById("__rocketone_rec_badge")) return;
+          const b = doc.createElement("div");
+          b.id = "__rocketone_rec_badge";
+          b.textContent = "● Запись RocketOne";
+          b.style.cssText = "position:fixed;top:10px;right:14px;z-index:2147483647;background:rgba(220,38,38,0.92);color:#fff;font:600 12px/1 system-ui,sans-serif;padding:6px 12px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,0.45);pointer-events:none;letter-spacing:0.2px;";
+          doc.body.appendChild(b);
+        }}
+        ensureBadge();
+        const badgeTimer = content.setInterval(ensureBadge, 1200);
+
+        function escCss(s) {{
+          return String(s || "").replace(/([\\\\"\\[\\]])/g, "\\\\$1");
+        }}
+
+        function buildTarget(el, forInput) {{
+          if (!el || el.nodeType !== 1) return {{ matchBy: "css", selector: "body" }};
+          const tag = (el.tagName || "").toLowerCase();
+          const name = el.getAttribute && el.getAttribute("name");
+          if (name && name.length <= 60) {{
+            return {{ matchBy: "css", selector: tag + '[name="' + escCss(name) + '"]' }};
+          }}
+          const testId = el.getAttribute && el.getAttribute("data-testid");
+          if (testId && testId.length <= 60) {{
+            return {{ matchBy: "css", selector: '[data-testid="' + escCss(testId) + '"]' }};
+          }}
+          const id = el.id;
+          if (id && id.length <= 45 && !/\\d{{5,}}/.test(id)) {{
+            return {{ matchBy: "css", selector: "#" + id.replace(/[^a-zA-Z0-9_-]/g, "\\\\$&") }};
+          }}
+          const aria = el.getAttribute && el.getAttribute("aria-label");
+          if (aria && aria.trim().length > 0 && aria.trim().length <= 50) {{
+            return {{ matchBy: "css", selector: tag + '[aria-label="' + escCss(aria.trim()) + '"]' }};
+          }}
+          if (forInput) {{
+            const ph = el.getAttribute && el.getAttribute("placeholder");
+            if (ph && ph.trim().length > 0 && ph.trim().length <= 50) {{
+              return {{ matchBy: "css", selector: tag + '[placeholder="' + escCss(ph.trim()) + '"]' }};
+            }}
+          }} else {{
+            const txt = (el.innerText || el.textContent || "").trim().replace(/\\s+/g, " ");
+            if (txt.length >= 1 && txt.length <= 40) {{
+              return {{ matchBy: "text", selector: txt }};
+            }}
+          }}
+          const parts = [];
+          let cur = el;
+          for (let depth = 0; cur && cur.nodeType === 1 && depth < 3; depth++) {{
+            let p = (cur.tagName || "").toLowerCase();
+            if (cur.id && cur.id.length <= 40 && !/\\d{{5,}}/.test(cur.id)) {{
+              parts.unshift("#" + cur.id.replace(/[^a-zA-Z0-9_-]/g, "\\\\$&"));
+              break;
+            }}
+            const parent = cur.parentElement;
+            if (parent) {{
+              const sibs = Array.from(parent.children).filter(c => c.tagName === cur.tagName);
+              if (sibs.length > 1) p += ":nth-of-type(" + (sibs.indexOf(cur) + 1) + ")";
+            }}
+            parts.unshift(p);
+            cur = parent;
+          }}
+          return {{ matchBy: "css", selector: parts.join(" > ") || tag }};
+        }}
+
+        function makeStep(kind, patch) {{
+          return Object.assign({{
+            id: "rec_" + Date.now() + "_" + Math.floor(Math.random() * 10000),
+            kind: kind,
+            label: "",
+            url: "",
+            selector: "",
+            matchBy: "css",
+            text: "",
+            clearFirst: true,
+            pressEnter: false,
+            ms: 1500,
+            timeoutMs: 8000,
+            scrollMode: "down",
+            pixels: 500,
+            key: ""
+          }}, patch || {{}});
+        }}
+
+        function isTextInput(el) {{
+          if (!el || el.nodeType !== 1) return false;
+          const tag = (el.tagName || "").toLowerCase();
+          if (tag === "textarea") return true;
+          if (el.isContentEditable) return true;
+          if (tag === "input") {{
+            const t = (el.type || "text").toLowerCase();
+            return !["button", "submit", "reset", "checkbox", "radio", "file", "image"].includes(t);
+          }}
+          return false;
+        }}
+
+        const lastTyped = new WeakMap();
+        function emitTyped(el, pressEnter) {{
+          if (!isTextInput(el)) return;
+          const val = el.isContentEditable ? (el.innerText || "").trim() : String(el.value || "");
+          if (!val && !pressEnter) return;
+          const sig = val + "|" + (pressEnter ? "1" : "0");
+          if (lastTyped.get(el) === sig) return;
+          lastTyped.set(el, sig);
+          const tgt = buildTarget(el, true);
+          sendAsyncMessage("RocketOne:RecStep", makeStep("type", {{
+            matchBy: tgt.matchBy,
+            selector: tgt.selector,
+            text: val,
+            clearFirst: true,
+            pressEnter: !!pressEnter
+          }}));
+        }}
+
+        function onClick(ev) {{
+          if (!ev.isTrusted) return;
+          let el = ev.target;
+          if (!el || el.nodeType !== 1) return;
+          if (el.id === "__rocketone_rec_badge") return;
+          if (isTextInput(el)) return;
+          const clickable = el.closest("a,button,[role='button'],input[type='submit'],input[type='button'],label") || el;
+          const prevOutline = clickable.style.outline;
+          clickable.style.outline = "2px solid #22c55e";
+          content.setTimeout(() => {{ try {{ clickable.style.outline = prevOutline; }} catch (e) {{}} }}, 420);
+          const tgt = buildTarget(clickable, false);
+          sendAsyncMessage("RocketOne:RecStep", makeStep("click", {{
+            matchBy: tgt.matchBy,
+            selector: tgt.selector
+          }}));
+        }}
+
+        function onKeyDown(ev) {{
+          if (!ev.isTrusted) return;
+          if (ev.key === "Enter" && isTextInput(ev.target)) {{
+            emitTyped(ev.target, true);
+          }} else if (ev.key === "Escape") {{
+            sendAsyncMessage("RocketOne:RecStep", makeStep("key", {{ key: "Escape" }}));
+          }}
+        }}
+
+        function onBlur(ev) {{
+          if (isTextInput(ev.target)) emitTyped(ev.target, false);
+        }}
+
+        let scrollStartY = content.scrollY || 0;
+        let scrollTimer = null;
+        function onScroll() {{
+          if (scrollTimer) content.clearTimeout(scrollTimer);
+          scrollTimer = content.setTimeout(() => {{
+            const nowY = content.scrollY || 0;
+            const dy = nowY - scrollStartY;
+            scrollStartY = nowY;
+            if (Math.abs(dy) >= 140) {{
+              sendAsyncMessage("RocketOne:RecStep", makeStep("scroll", {{
+                scrollMode: dy > 0 ? "down" : "up",
+                pixels: Math.min(5000, Math.abs(Math.round(dy)))
+              }}));
+            }}
+          }}, 650);
+        }}
+
+        doc.addEventListener("click", onClick, true);
+        doc.addEventListener("keydown", onKeyDown, true);
+        doc.addEventListener("blur", onBlur, true);
+        content.addEventListener("scroll", onScroll, true);
+
+        function onStop() {{
+          try {{
+            content.__rocketOneRecActive = false;
+            content.clearInterval(badgeTimer);
+            if (scrollTimer) content.clearTimeout(scrollTimer);
+            doc.removeEventListener("click", onClick, true);
+            doc.removeEventListener("keydown", onKeyDown, true);
+            doc.removeEventListener("blur", onBlur, true);
+            content.removeEventListener("scroll", onScroll, true);
+            const b = doc.getElementById("__rocketone_rec_badge");
+            if (b) b.remove();
+            removeMessageListener("RocketOne:StopRec", onStop);
+          }} catch (e) {{}}
+        }}
+        addMessageListener("RocketOne:StopRec", onStop);
+      }} catch (e) {{}}
+    }})();`;
+  }}
+
+  let isRecording = false;
+  let lastRecordedUrl = "";
+  const onRecStepMsg = (msg) => {{
+    if (isRecording && msg && msg.data) {{
+      postRecordedStep(msg.data);
+    }}
+  }};
+
+  function ensureRecorderAttached() {{
+    try {{
+      const browser = win.gBrowser && win.gBrowser.selectedBrowser;
+      if (!browser || !browser.messageManager) return;
+      const curUrl = browser.currentURI ? String(browser.currentURI.spec || "") : "";
+      if (/^https?:\/\//i.test(curUrl) && !curUrl.startsWith(baseUrl) && curUrl !== lastRecordedUrl) {{
+        lastRecordedUrl = curUrl;
+        postRecordedStep({{
+          id: "rec_url_" + Date.now() + "_" + Math.floor(Math.random() * 10000),
+          kind: "goto",
+          label: "",
+          url: curUrl,
+          selector: "",
+          matchBy: "css",
+          text: "",
+          clearFirst: false,
+          pressEnter: false,
+          ms: 1500,
+          timeoutMs: 8000,
+          scrollMode: "down",
+          pixels: 500,
+          key: ""
+        }});
+      }}
+      const script = buildRecorderFrameScript();
+      browser.messageManager.loadFrameScript(
+        "data:application/javascript;charset=utf-8," + encodeURIComponent(script),
+        false
+      );
+    }} catch (e) {{}}
+  }}
+
   win.setInterval(async () => {{
     if (busy || win.closed) return;
     busy = true;
@@ -750,6 +995,20 @@ function startRocketOneAutomationAgent(win) {{
       );
       if (resp.ok) {{
         const data = await resp.json();
+        const wantRec = !!(data && data.recording);
+        if (wantRec && !isRecording) {{
+          isRecording = true;
+          lastRecordedUrl = "";
+          try {{ win.messageManager.addMessageListener("RocketOne:RecStep", onRecStepMsg); }} catch (e) {{}}
+          ensureRecorderAttached();
+        }} else if (wantRec && isRecording) {{
+          ensureRecorderAttached();
+        }} else if (!wantRec && isRecording) {{
+          isRecording = false;
+          lastRecordedUrl = "";
+          try {{ win.messageManager.removeMessageListener("RocketOne:RecStep", onRecStepMsg); }} catch (e) {{}}
+          try {{ win.messageManager.broadcastAsyncMessage("RocketOne:StopRec", {{}}); }} catch (e) {{}}
+        }}
         if (data && data.cmdId && data.step) {{
           await executeStep(data.cmdId, data.step);
         }}

@@ -3,7 +3,7 @@ use crate::AppState;
 use rand::Rng;
 use serde::Deserialize;
 use std::sync::OnceLock;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -412,18 +412,24 @@ async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String
                 .split('&')
                 .find_map(|kv| kv.strip_prefix("profile="))
                 .unwrap_or("");
+            let recording = state.automation_bridge.is_recording_for(profile_id).await;
             if let Some(cmd) = state.automation_bridge.take_pending(profile_id).await {
-                let body = serde_json::to_string(&cmd).unwrap_or_else(|_| "{}".into());
+                let body = serde_json::json!({
+                    "cmdId": cmd.cmd_id,
+                    "step": cmd.step,
+                    "recording": recording,
+                })
+                .to_string();
                 write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body)
                     .await;
             } else {
-                write_response(
-                    &mut stream,
-                    "200 OK",
-                    "application/json; charset=utf-8",
-                    r#"{"cmdId":null}"#,
-                )
-                .await;
+                let body = serde_json::json!({
+                    "cmdId": serde_json::Value::Null,
+                    "recording": recording,
+                })
+                .to_string();
+                write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body)
+                    .await;
             }
         } else if method == "POST" && path == "/api/automation/result" {
             let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
@@ -434,6 +440,14 @@ async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String
                 write_response(&mut stream, "200 OK", "application/json", r#"{"ok":true}"#).await;
             } else {
                 write_response(&mut stream, "400 Bad Request", "text/plain", "bad result").await;
+            }
+        } else if method == "POST" && path == "/api/automation/recorded-step" {
+            let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+            if let Ok(step) = serde_json::from_str::<crate::automation::AutomationStep>(body_str) {
+                let _ = app.emit("automation-recorded-step", &step);
+                write_response(&mut stream, "200 OK", "application/json", r#"{"ok":true}"#).await;
+            } else {
+                write_response(&mut stream, "400 Bad Request", "text/plain", "bad step").await;
             }
         } else if method == "GET" && path == "/api/state" {
             let cfg = state.config.lock().await.clone();

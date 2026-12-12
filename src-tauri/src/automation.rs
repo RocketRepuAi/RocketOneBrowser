@@ -85,6 +85,17 @@ fn default_repeat_count() -> u32 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AutomationStepLog {
+    pub step_index: usize,
+    pub repeat: u32,
+    pub step_label: String,
+    pub status: String, // "running" | "ok" | "error"
+    pub detail: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AutomationProgress {
     pub scenario_id: String,
     pub running: bool,
@@ -95,6 +106,8 @@ pub struct AutomationProgress {
     pub step_label: String,
     pub status: String, // "running" | "done" | "cancelled" | "error"
     pub message: String,
+    #[serde(default)]
+    pub step_logs: Vec<AutomationStepLog>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,6 +132,8 @@ pub struct AutomationBridge {
     pending: Mutex<HashMap<String, PendingBridgeCommand>>,
     /// Oneshot waiters keyed by cmd_id
     waiters: Mutex<HashMap<String, oneshot::Sender<BridgeCommandResult>>>,
+    /// Profile currently recording user actions (Stage 2 Macro Recorder)
+    recording_profile: Mutex<Option<String>>,
     pub cancel_flag: Arc<AtomicBool>,
     pub is_running: Arc<AtomicBool>,
 }
@@ -128,9 +143,23 @@ impl AutomationBridge {
         Self {
             pending: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
+            recording_profile: Mutex::new(None),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             is_running: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub async fn set_recording(&self, profile_id: Option<String>) {
+        *self.recording_profile.lock().await = profile_id;
+    }
+
+    pub async fn is_recording_for(&self, profile_id: &str) -> bool {
+        self.recording_profile
+            .lock()
+            .await
+            .as_deref()
+            .map(|p| p == profile_id)
+            .unwrap_or(false)
     }
 
     pub async fn take_pending(&self, profile_id: &str) -> Option<PendingBridgeCommand> {
@@ -233,7 +262,7 @@ fn create_sample_scenario() -> AutomationScenario {
             AutomationStep {
                 id: "st_1".into(),
                 kind: "goto".into(),
-                label: "Открыть GitHub".into(),
+                label: String::new(),
                 url: "https://github.com".into(),
                 selector: String::new(),
                 match_by: "css".into(),
@@ -249,7 +278,7 @@ fn create_sample_scenario() -> AutomationScenario {
             AutomationStep {
                 id: "st_2".into(),
                 kind: "wait".into(),
-                label: "Подождать загрузку".into(),
+                label: String::new(),
                 url: String::new(),
                 selector: String::new(),
                 match_by: "css".into(),
@@ -265,7 +294,7 @@ fn create_sample_scenario() -> AutomationScenario {
             AutomationStep {
                 id: "st_3".into(),
                 kind: "scroll".into(),
-                label: "Прокрутить вниз".into(),
+                label: String::new(),
                 url: String::new(),
                 selector: String::new(),
                 match_by: "css".into(),

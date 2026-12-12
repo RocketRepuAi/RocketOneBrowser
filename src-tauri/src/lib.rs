@@ -12,6 +12,7 @@ mod zapret;
 use app_updater::AppReleaseInfo;
 use automation::{
     load_automations, save_automations, AutomationBridge, AutomationProgress, AutomationScenario,
+    AutomationStepLog,
 };
 use camoufox::CamoufoxReleaseInfo;
 use chrono::Local;
@@ -210,9 +211,16 @@ async fn stop_all_profiles_internal(state: &AppState) {
 fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)> {
     let window = app.get_webview_window("main")?;
     let scale = window.scale_factor().unwrap_or(1.0);
+    let is_maximized = window.is_maximized().unwrap_or(false);
     // Left Opera GX icon rail is 56px, top bar is 40px
     let left_px = (56.0 * scale).round() as i32;
     let top_px = (40.0 * scale).round() as i32;
+    // In windowed mode, leave a 5px margin on right & bottom so Tauri's native resize handles remain grabbable!
+    let edge_inset = if is_maximized {
+        0
+    } else {
+        (5.0 * scale).round() as i32
+    };
 
     #[cfg(target_os = "windows")]
     let parent_hwnd = window.hwnd().ok()?.0 as usize;
@@ -220,7 +228,13 @@ fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)
     let parent_hwnd = 0usize;
 
     let (sx, sy, w, h) = window_embed::get_viewport_screen_rect(parent_hwnd, left_px, top_px)?;
-    Some((parent_hwnd, sx, sy, w, h))
+    Some((
+        parent_hwnd,
+        sx,
+        sy,
+        (w - edge_inset).max(240),
+        (h - edge_inset).max(200),
+    ))
 }
 
 async fn measure_connectivity(test_url: &str) -> Result<u64, String> {
@@ -1548,6 +1562,43 @@ async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
+fn window_minimize(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.minimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_maximized().unwrap_or(false) {
+            win.unmaximize().map_err(|e| e.to_string())?;
+        } else {
+            win.maximize().map_err(|e| e.to_string())?;
+        }
+        sync_active_overlay(app.clone());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn window_close(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn window_start_dragging(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.start_dragging().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn get_automations(state: State<'_, AppState>) -> Result<Vec<AutomationScenario>, String> {
     Ok(state.automations.lock().await.clone())
 }
@@ -1592,6 +1643,77 @@ async fn cancel_automation(app: AppHandle, state: State<'_, AppState>) -> Result
     state.automation_bridge.cancel_all().await;
     push_log(&app, &state, "warn", "Автоматизация остановлена пользователем").await;
     Ok(())
+}
+
+#[tauri::command]
+async fn start_automation_recording(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let target_pid = if profile_id.trim().is_empty() {
+        "__default__".to_string()
+    } else {
+        profile_id
+    };
+    {
+        let running = state.running_profiles.lock().await;
+        if !running.contains_key(&target_pid) {
+            return Err(
+                "Сначала откройте выбранный профиль (или «Без профиля»), затем нажмите «Записать»"
+                    .to_string(),
+            );
+        }
+    }
+    state
+        .automation_bridge
+        .set_recording(Some(target_pid.clone()))
+        .await;
+    push_log(
+        &app,
+        &state,
+        "info",
+        format!("Включена запись действий для профиля {target_pid}"),
+    )
+    .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_automation_recording(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.automation_bridge.set_recording(None).await;
+    push_log(&app, &state, "info", "Запись действий остановлена").await;
+    Ok(())
+}
+
+fn describe_automation_step(step: &automation::AutomationStep) -> String {
+    let dynamic = match step.kind.as_str() {
+        "goto" => format!("Открыть {}", step.url.trim()),
+        "wait" => format!("Пауза {} мс", step.ms),
+        "waitFor" => format!("Ждать «{}»", step.selector.trim()),
+        "click" => format!("Клик по «{}»", step.selector.trim()),
+        "type" => {
+            let preview: String = step.text.chars().take(28).collect();
+            format!("Ввод «{preview}» в {}", step.selector.trim())
+        }
+        "scroll" => match step.scroll_mode.as_str() {
+            "up" => format!("Прокрутка вверх на {} px", step.pixels),
+            "bottom" => "Прокрутка в конец страницы".to_string(),
+            "top" => "Прокрутка в начало страницы".to_string(),
+            "toElement" => format!("Прокрутка к «{}»", step.selector.trim()),
+            _ => format!("Прокрутка вниз на {} px", step.pixels),
+        },
+        "key" => format!("Нажать клавишу {}", step.key),
+        _ => step.kind.clone(),
+    };
+    if !step.label.trim().is_empty() {
+        format!("{} — {}", step.label.trim(), dynamic)
+    } else {
+        dynamic
+    }
 }
 
 #[tauri::command]
@@ -1656,36 +1778,38 @@ async fn run_automation(
         let total_repeats = scenario.repeat_count.clamp(1, 100);
         let total_steps = scenario.steps.len();
         let mut final_status = "done".to_string();
-        let mut final_msg = format!("Сценарий «{}» успешно выполнен", scenario.name);
+        let mut final_msg = format!(
+            "Сценарий «{}» выполнен ({} из {} шагов)",
+            scenario.name, total_steps, total_steps
+        );
         let mut last_repeat = 1u32;
         let mut last_step_idx = 0usize;
         let mut last_label = String::new();
+        let mut step_logs: Vec<AutomationStepLog> = Vec::new();
+        let mut completed_count = 0usize;
 
         'outer: for rep in 1..=total_repeats {
             last_repeat = rep;
             for (idx, step) in scenario.steps.iter().enumerate() {
                 if bridge.cancel_flag.load(Ordering::Relaxed) {
                     final_status = "cancelled".to_string();
-                    final_msg = "Остановлено пользователем".to_string();
+                    final_msg = format!("Остановлено пользователем (выполнено шагов: {completed_count})");
                     break 'outer;
                 }
 
                 last_step_idx = idx;
-                let step_label = if !step.label.trim().is_empty() {
-                    step.label.clone()
-                } else {
-                    match step.kind.as_str() {
-                        "goto" => format!("Открыть {}", step.url),
-                        "wait" => format!("Пауза {} мс", step.ms),
-                        "waitFor" => format!("Ждать «{}»", step.selector),
-                        "click" => format!("Клик «{}»", step.selector),
-                        "type" => format!("Ввод в «{}»", step.selector),
-                        "scroll" => "Прокрутка страницы".to_string(),
-                        "key" => format!("Клавиша {}", step.key),
-                        _ => step.kind.clone(),
-                    }
-                };
+                let step_label = describe_automation_step(step);
                 last_label = step_label.clone();
+                let step_started = Instant::now();
+
+                step_logs.push(AutomationStepLog {
+                    step_index: idx,
+                    repeat: rep,
+                    step_label: step_label.clone(),
+                    status: "running".to_string(),
+                    detail: "Выполняется…".to_string(),
+                    duration_ms: 0,
+                });
 
                 let _ = app_clone.emit(
                     "automation-progress",
@@ -1699,21 +1823,36 @@ async fn run_automation(
                         step_label: step_label.clone(),
                         status: "running".to_string(),
                         message: format!("Выполняется шаг {} из {}...", idx + 1, total_steps),
+                        step_logs: step_logs.clone(),
                     },
                 );
 
                 if step.kind == "wait" {
-                    let mut remaining = step.ms.clamp(50, 120_000);
+                    let target_ms = step.ms.clamp(50, 120_000);
+                    let mut remaining = target_ms;
                     while remaining > 0 {
                         if bridge.cancel_flag.load(Ordering::Relaxed) {
+                            if let Some(last) = step_logs.last_mut() {
+                                last.status = "error".to_string();
+                                last.detail = "Прервано".to_string();
+                                last.duration_ms = step_started.elapsed().as_millis() as u64;
+                            }
                             final_status = "cancelled".to_string();
-                            final_msg = "Остановлено пользователем".to_string();
+                            final_msg = format!(
+                                "Остановлено пользователем (выполнено шагов: {completed_count})"
+                            );
                             break 'outer;
                         }
                         let chunk = remaining.min(100);
                         tokio::time::sleep(Duration::from_millis(chunk)).await;
                         remaining -= chunk;
                     }
+                    if let Some(last) = step_logs.last_mut() {
+                        last.status = "ok".to_string();
+                        last.detail = format!("Ожидание {target_ms} мс завершено");
+                        last.duration_ms = step_started.elapsed().as_millis() as u64;
+                    }
+                    completed_count += 1;
                     continue;
                 }
 
@@ -1724,22 +1863,47 @@ async fn run_automation(
                 };
 
                 match bridge.dispatch_step(&target_pid, step.clone(), timeout_ms).await {
-                    Ok(_) => {
-                        // Brief natural pause between actions
+                    Ok(detail_msg) => {
+                        let dur = step_started.elapsed().as_millis() as u64;
+                        if let Some(last) = step_logs.last_mut() {
+                            last.status = "ok".to_string();
+                            last.detail = if detail_msg.is_empty() {
+                                "Выполнено".to_string()
+                            } else {
+                                detail_msg
+                            };
+                            last.duration_ms = dur;
+                        }
+                        completed_count += 1;
                         tokio::time::sleep(Duration::from_millis(180)).await;
                     }
                     Err(err) => {
+                        let dur = step_started.elapsed().as_millis() as u64;
+                        if let Some(last) = step_logs.last_mut() {
+                            last.status = "error".to_string();
+                            last.detail = err.clone();
+                            last.duration_ms = dur;
+                        }
                         if bridge.cancel_flag.load(Ordering::Relaxed) {
                             final_status = "cancelled".to_string();
-                            final_msg = "Остановлено пользователем".to_string();
+                            final_msg = format!(
+                                "Остановлено пользователем (выполнено шагов: {completed_count})"
+                            );
                         } else {
                             final_status = "error".to_string();
-                            final_msg = format!("Шаг {} ({}): {}", idx + 1, step_label, err);
+                            final_msg = format!("Ошибка на шаге {} ({}): {}", idx + 1, step_label, err);
                         }
                         break 'outer;
                     }
                 }
             }
+        }
+
+        if final_status == "done" {
+            final_msg = format!(
+                "Сценарий «{}» успешно выполнен: {} шагов за {} повторов",
+                scenario.name, completed_count, total_repeats
+            );
         }
 
         bridge.is_running.store(false, Ordering::SeqCst);
@@ -1755,6 +1919,7 @@ async fn run_automation(
                 step_label: last_label,
                 status: final_status.clone(),
                 message: final_msg.clone(),
+                step_logs,
             },
         );
 
@@ -2202,11 +2367,17 @@ pub fn run() {
             get_app_version,
             check_app_update,
             install_app_update,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            window_start_dragging,
             get_automations,
             save_automation,
             delete_automation,
             run_automation,
             cancel_automation,
+            start_automation_recording,
+            stop_automation_recording,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RocketOne");

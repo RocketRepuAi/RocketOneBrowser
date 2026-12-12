@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronDown,
+  Circle,
   Gauge,
   Globe,
   Layers,
@@ -45,6 +45,7 @@ import {
   onActiveBrowserChanged,
   onAppDownloadProgress,
   onAutomationProgress,
+  onAutomationRecordedStep,
   onCamoufoxProgress,
   onGxTelemetry,
   onLogEntry,
@@ -59,10 +60,16 @@ import {
   runAutomation,
   saveAutomation,
   setTelemetryActive,
+  startAutomationRecording,
+  stopAutomationRecording,
   stopProfile,
   toggleProfileMenu,
   updateConfig,
   updateProfile,
+  windowClose,
+  windowMinimize,
+  windowStartDragging,
+  windowToggleMaximize,
 } from "./api";
 import { AutomationView } from "./components/AutomationView";
 import { GxControlView } from "./components/GxControlView";
@@ -161,6 +168,10 @@ export function App() {
   const [automations, setAutomations] = useState<AutomationScenario[]>([]);
   const [automationProgress, setAutomationProgress] =
     useState<AutomationProgress | null>(null);
+  const [recordingScenarioId, setRecordingScenarioId] = useState<string | null>(
+    null
+  );
+  const [recordedCount, setRecordedCount] = useState(0);
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [zapretStatus, setZapretStatus] =
@@ -173,7 +184,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.4.0");
+  const [appVersion, setAppVersion] = useState("0.4.1");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -189,6 +200,10 @@ export function App() {
   runningIdsRef.current = runningIds;
   const activeBrowserIdRef = useRef<string | null>(null);
   activeBrowserIdRef.current = activeBrowserId;
+  const recordingScenarioIdRef = useRef<string | null>(null);
+  recordingScenarioIdRef.current = recordingScenarioId;
+  const automationsRef = useRef<AutomationScenario[]>([]);
+  automationsRef.current = automations;
   const lastUsedAtRef = useRef<Map<string, number>>(new Map());
 
   // Ensure every running profile is reflected in openTabIds (hibernated tabs stay in openTabIds!)
@@ -421,6 +436,28 @@ export function App() {
           if (mounted) setAutomationProgress(p);
         })
       );
+      unlisteners.push(
+        await onAutomationRecordedStep((step) => {
+          if (!mounted) return;
+          const recId = recordingScenarioIdRef.current;
+          if (!recId) return;
+          const target = automationsRef.current.find((s) => s.id === recId);
+          if (!target) return;
+          const updated: AutomationScenario = {
+            ...target,
+            steps: [...target.steps, step],
+          };
+          setRecordedCount((c) => c + 1);
+          setAutomations((prev) =>
+            prev.map((s) => (s.id === recId ? updated : s))
+          );
+          saveAutomation(updated)
+            .then((list) => {
+              if (mounted) setAutomations(list);
+            })
+            .catch(() => {});
+        })
+      );
     })();
 
     return () => {
@@ -575,7 +612,7 @@ export function App() {
       id: "automation",
       label: "Автоматизация",
       icon: Workflow,
-      dot: Boolean(automationProgress?.running),
+      dot: Boolean(automationProgress?.running || recordingScenarioId),
     },
     { id: "gx", label: "GX Control", icon: Gauge },
     { id: "zapret", label: "ZapretOne", icon: Shield, dot: isZapretConnected },
@@ -606,6 +643,27 @@ export function App() {
     }
   }, []);
 
+  const handleStartRecording = useCallback(
+    async (scenario: AutomationScenario) => {
+      if (!isTauri()) return;
+      const targetPid = scenario.targetProfileId || DEFAULT_BROWSER_ID;
+      await startAutomationRecording(targetPid);
+      setRecordingScenarioId(scenario.id);
+      setRecordedCount(0);
+      await handleSwitchToProfile(targetPid);
+    },
+    [handleSwitchToProfile]
+  );
+
+  const handleStopRecording = useCallback(async () => {
+    if (!isTauri()) return;
+    await stopAutomationRecording().catch(() => {});
+    setRecordingScenarioId(null);
+    setActiveBrowserId(null);
+    setTab("automation");
+    await hideAllEmbedded().catch(() => {});
+  }, []);
+
   const handleToggleProfileMenu = () => {
     if (!isTauri()) return;
     const rect = profileBtnRef.current?.getBoundingClientRect();
@@ -618,9 +676,18 @@ export function App() {
     <div className="h-screen w-screen flex flex-col bg-[#0b0c0e] text-zinc-100 overflow-hidden border-t-2 border-[var(--accent)]">
       {/* Unified Chrome/Opera GX-style Top Bar */}
       <header
+        onMouseDown={(e) => {
+          if (
+            e.button === 0 &&
+            e.detail === 1 &&
+            (e.target as HTMLElement).hasAttribute("data-tauri-drag-region")
+          ) {
+            if (isTauri()) windowStartDragging().catch(() => {});
+          }
+        }}
         onDoubleClick={(e) => {
           if ((e.target as HTMLElement).hasAttribute("data-tauri-drag-region")) {
-            if (isTauri()) getCurrentWindow().toggleMaximize().catch(() => {});
+            if (isTauri()) windowToggleMaximize().catch(() => {});
           }
         }}
         className="h-10 bg-[#090a0c] border-b border-zinc-800/80 pl-3 pr-1 flex items-center justify-between gap-2 shrink-0"
@@ -656,11 +723,24 @@ export function App() {
           />
 
           {openTabIds.length === 0 && (
-            <div data-tauri-drag-region className="flex-1 min-w-[24px] h-full" />
+            <div data-tauri-drag-region className="flex-1 min-w-[28px] h-full" />
           )}
         </div>
 
         <div className="flex items-center gap-2 text-[11px] shrink-0">
+          {/* Active Macro Recorder quick stop pill */}
+          {recordingScenarioId && (
+            <button
+              type="button"
+              onClick={handleStopRecording}
+              className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white flex items-center gap-1.5 transition cursor-pointer shadow-lg shadow-red-900/40"
+              title="Остановить запись действий и вернуться к сценарию"
+            >
+              <Circle className="w-2.5 h-2.5 fill-current animate-pulse" />
+              Запись ({recordedCount}) · Стоп
+            </button>
+          )}
+
           {/* Floating Profile & Mode Switcher (never dims or hides browser) */}
           <button
             ref={profileBtnRef}
@@ -728,11 +808,11 @@ export function App() {
               : "ZapretOne ВЫКЛ"}
           </button>
 
-          {/* Integrated Chrome/Opera GX Window Controls */}
+          {/* Integrated Chrome/Opera GX Window Controls (native Rust commands) */}
           <div className="flex items-center ml-1 pl-1.5 border-l border-zinc-800/80">
             <button
               type="button"
-              onClick={() => isTauri() && getCurrentWindow().minimize().catch(() => {})}
+              onClick={() => isTauri() && windowMinimize().catch(() => {})}
               className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
               title="Свернуть"
             >
@@ -740,15 +820,15 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => isTauri() && getCurrentWindow().toggleMaximize().catch(() => {})}
+              onClick={() => isTauri() && windowToggleMaximize().catch(() => {})}
               className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
-              title="Развернуть"
+              title="Развернуть / Оконный режим"
             >
               <Square className="w-3 h-3" />
             </button>
             <button
               type="button"
-              onClick={() => isTauri() && getCurrentWindow().close().catch(() => {})}
+              onClick={() => isTauri() && windowClose().catch(() => {})}
               className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-white hover:bg-red-600/85 transition cursor-pointer"
               title="Закрыть"
             >
@@ -868,6 +948,8 @@ export function App() {
               profiles={profiles}
               runningProfileIds={runningIds}
               progress={automationProgress}
+              recordingScenarioId={recordingScenarioId}
+              recordedCount={recordedCount}
               onSave={async (sc) => {
                 if (isTauri()) {
                   setAutomations(await saveAutomation(sc));
@@ -888,6 +970,8 @@ export function App() {
                   await cancelAutomation();
                 }
               }}
+              onStartRecording={handleStartRecording}
+              onStopRecording={handleStopRecording}
               onLaunchProfile={handleLaunchProfile}
             />
           ) : tab === "gx" ? (

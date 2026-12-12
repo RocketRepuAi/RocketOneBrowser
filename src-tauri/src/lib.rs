@@ -13,8 +13,8 @@ use camoufox::CamoufoxReleaseInfo;
 use chrono::Local;
 use cloudflare::WarpStatus;
 use config::{
-    load_config, load_profiles, profile_data_dir, save_config, save_profiles, AppConfig,
-    BrowserProfile,
+    load_config, load_deleted_profiles, load_profiles, profile_data_dir, save_config,
+    save_deleted_profiles, save_profiles, AppConfig, BrowserProfile, DeletedProfileEntry,
 };
 use gx_control::GxTelemetry;
 use proxy_router::{BandwidthController, ProfileProxyHandle, UpstreamMode};
@@ -107,6 +107,7 @@ pub struct RunningProfile {
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub profiles: Mutex<Vec<BrowserProfile>>,
+    pub deleted_profiles: Mutex<Vec<DeletedProfileEntry>>,
     pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
     pub active_embedded_profile: Mutex<Option<String>>,
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
@@ -122,12 +123,14 @@ impl AppState {
     pub fn new() -> Self {
         let cfg = load_config();
         let profiles = load_profiles();
+        let deleted_profiles = load_deleted_profiles();
         let bw = Arc::new(BandwidthController::new());
         bw.set_limit_mbps(cfg.net_limit_enabled, cfg.net_limit_mbps);
 
         Self {
             config: Mutex::new(cfg),
             profiles: Mutex::new(profiles),
+            deleted_profiles: Mutex::new(deleted_profiles),
             running_profiles: Mutex::new(HashMap::new()),
             active_embedded_profile: Mutex::new(None),
             zapret_status: Mutex::new(ZapretStatusSnapshot {
@@ -407,25 +410,123 @@ async fn delete_profile(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    // Stop if running
+    // Gracefully stop if running so sessionstore.jsonlz4 flushes before archiving
     if let Some(mut rp) = state.running_profiles.lock().await.remove(&profile_id) {
+        if let Some(hwnd) = rp.hwnd {
+            window_embed::close_embedded(hwnd);
+            for _ in 0..15 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if !window_embed::is_window_alive(hwnd) {
+                    break;
+                }
+            }
+        }
         rp.proxy.stop();
         let _ = rp.child.kill();
         let _ = rp.child.wait();
     }
+    {
+        let mut active = state.active_embedded_profile.lock().await;
+        if active.as_deref() == Some(profile_id.as_str()) {
+            *active = None;
+            let _ = app.emit("active-browser-changed", Option::<String>::None);
+        }
+    }
     emit_running_profiles(&app, &state).await;
 
-    let mut list = state.profiles.lock().await;
-    list.retain(|p| p.id != profile_id);
-    save_profiles(&list)?;
-    drop(list);
+    let removed_profile = {
+        let mut list = state.profiles.lock().await;
+        let pos = list.iter().position(|p| p.id == profile_id);
+        let removed = pos.map(|i| list.remove(i));
+        save_profiles(&list)?;
+        removed
+    };
 
+    if let Some(prof) = removed_profile {
+        let entry = DeletedProfileEntry {
+            profile: prof.clone(),
+            deleted_at: Local::now().format("%d.%m.%Y %H:%M").to_string(),
+        };
+        let mut history = state.deleted_profiles.lock().await;
+        history.retain(|e| e.profile.id != prof.id);
+        history.insert(0, entry);
+        save_deleted_profiles(&history)?;
+        push_log(
+            &app,
+            &state,
+            "info",
+            format!("Профиль «{}» перемещён в историю (можно восстановить)", prof.name),
+        )
+        .await;
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_deleted_profiles(
+    state: State<'_, AppState>,
+) -> Result<Vec<DeletedProfileEntry>, String> {
+    Ok(state.deleted_profiles.lock().await.clone())
+}
+
+#[tauri::command]
+async fn restore_profile(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BrowserProfile, String> {
+    let entry = {
+        let mut history = state.deleted_profiles.lock().await;
+        let pos = history
+            .iter()
+            .position(|e| e.profile.id == profile_id)
+            .ok_or_else(|| "Профиль не найден в истории".to_string())?;
+        let removed = history.remove(pos);
+        save_deleted_profiles(&history)?;
+        removed
+    };
+
+    let restored = entry.profile.clone();
+    {
+        let mut list = state.profiles.lock().await;
+        list.retain(|p| p.id != restored.id);
+        list.push(restored.clone());
+        save_profiles(&list)?;
+    }
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("Профиль «{}» восстановлен из истории", restored.name),
+    )
+    .await;
+    Ok(restored)
+}
+
+#[tauri::command]
+async fn purge_deleted_profile(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    {
+        let mut history = state.deleted_profiles.lock().await;
+        history.retain(|e| e.profile.id != profile_id);
+        save_deleted_profiles(&history)?;
+    }
     let dir = profile_data_dir(&profile_id);
     if dir.exists() {
         let _ = fs::remove_dir_all(&dir);
     }
-
-    push_log(&app, &state, "info", format!("Профиль {profile_id} удалён")).await;
+    push_log(
+        &app,
+        &state,
+        "info",
+        "Профиль окончательно удалён с диска".to_string(),
+    )
+    .await;
     Ok(())
 }
 
@@ -1841,6 +1942,9 @@ pub fn run() {
             update_profile,
             regenerate_profile_fingerprint,
             delete_profile,
+            get_deleted_profiles,
+            restore_profile,
+            purge_deleted_profile,
             launch_profile,
             stop_profile,
             focus_embedded_profile,

@@ -29,6 +29,7 @@ import {
   getActiveBrowser,
   getAppVersion,
   getConfig,
+  getDeletedProfiles,
   getEnvironmentStatus,
   getLogs,
   getProfiles,
@@ -47,7 +48,9 @@ import {
   onRunningProfilesChanged,
   onZapretDownloadProgress,
   onZapretStatusChanged,
+  purgeDeletedProfile,
   regenerateProfileFingerprint,
+  restoreProfile,
   setTelemetryActive,
   stopProfile,
   toggleProfileMenu,
@@ -66,6 +69,7 @@ import type {
   BrowserProfile,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
+  DeletedProfileEntry,
   EnvironmentStatus,
   GxTelemetry,
   LogEntry,
@@ -133,6 +137,9 @@ export function App() {
   const [config, setConfig] = useState<AppConfig>(DEFAULT_CONFIG);
   const [env, setEnv] = useState<EnvironmentStatus>(DEFAULT_ENV);
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
+  const [deletedProfiles, setDeletedProfiles] = useState<DeletedProfileEntry[]>(
+    []
+  );
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [zapretStatus, setZapretStatus] =
@@ -145,7 +152,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.3.2");
+  const [appVersion, setAppVersion] = useState("0.3.3");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -249,10 +256,11 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!isTauri()) return;
-    const [c, e, p, r, z] = await Promise.all([
+    const [c, e, p, dp, r, z] = await Promise.all([
       getConfig(),
       getEnvironmentStatus(),
       getProfiles(),
+      getDeletedProfiles(),
       getRunningProfiles(),
       getZapretStatus(),
     ]);
@@ -260,6 +268,7 @@ export function App() {
     setEnv(e);
     setEnvLoaded(true);
     setProfiles(p);
+    setDeletedProfiles(dp);
     setRunningIds(r);
     setZapretStatus(z);
   }, []);
@@ -271,10 +280,11 @@ export function App() {
 
     (async () => {
       try {
-        const [c, e, p, r, z, initialLogs, ver, activeNow] = await Promise.all([
+        const [c, e, p, dp, r, z, initialLogs, ver, activeNow] = await Promise.all([
           getConfig(),
           getEnvironmentStatus(),
           getProfiles(),
+          getDeletedProfiles(),
           getRunningProfiles(),
           getZapretStatus(),
           getLogs(),
@@ -286,6 +296,7 @@ export function App() {
         setEnv(e);
         setEnvLoaded(true);
         setProfiles(p);
+        setDeletedProfiles(dp);
         setRunningIds(r);
         setZapretStatus(z);
         setLogs(initialLogs);
@@ -408,9 +419,28 @@ export function App() {
   };
 
   const handleDeleteProfile = async (id: string) => {
+    setOpenTabIds((prev) => prev.filter((x) => x !== id));
     await deleteProfile(id);
-    setProfiles(await getProfiles());
-    setRunningIds(await getRunningProfiles());
+    const [p, dp, r] = await Promise.all([
+      getProfiles(),
+      getDeletedProfiles(),
+      getRunningProfiles(),
+    ]);
+    setProfiles(p);
+    setDeletedProfiles(dp);
+    setRunningIds(r);
+  };
+
+  const handleRestoreProfile = async (id: string) => {
+    await restoreProfile(id);
+    const [p, dp] = await Promise.all([getProfiles(), getDeletedProfiles()]);
+    setProfiles(p);
+    setDeletedProfiles(dp);
+  };
+
+  const handlePurgeDeletedProfile = async (id: string) => {
+    await purgeDeletedProfile(id);
+    setDeletedProfiles(await getDeletedProfiles());
   };
 
   const handleRegenFingerprint = async (id: string, osPreset: string) => {
@@ -776,12 +806,16 @@ export function App() {
           ) : tab === "profiles" ? (
             <ProfilesView
               profiles={profiles}
+              deletedProfiles={deletedProfiles}
               runningIds={runningIds}
+              openTabIds={openTabIds}
               env={env}
               onLaunch={handleLaunchProfile}
               onStop={handleStopProfile}
               onCreate={handleCreateProfile}
               onDelete={handleDeleteProfile}
+              onRestore={handleRestoreProfile}
+              onPurgeDeleted={handlePurgeDeletedProfile}
               onRegenerateFingerprint={handleRegenFingerprint}
               onOpenWizard={() => setShowWizard(true)}
             />

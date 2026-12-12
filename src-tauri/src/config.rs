@@ -251,3 +251,30 @@ pub fn save_profiles(profiles: &[BrowserProfile]) -> Result<(), String> {
         .map_err(|e| format!("Failed to serialize profiles: {e}"))?;
     fs::write(profiles_index_path(), json).map_err(|e| format!("Failed to write profiles: {e}"))
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeletedProfileEntry {
+    pub profile: BrowserProfile,
+    pub deleted_at: String,
+}
+
+pub fn deleted_profiles_path() -> PathBuf {
+    app_data_dir().join("deleted_profiles.json")
+}
+
+pub fn load_deleted_profiles() -> Vec<DeletedProfileEntry> {
+    if let Ok(content) = fs::read_to_string(deleted_profiles_path()) {
+        if let Ok(list) = serde_json::from_str::<Vec<DeletedProfileEntry>>(&content) {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+pub fn save_deleted_profiles(list: &[DeletedProfileEntry]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(list)
+        .map_err(|e| format!("Failed to serialize deleted profiles: {e}"))?;
+    fs::write(deleted_profiles_path(), json)
+        .map_err(|e| format!("Failed to write deleted profiles: {e}"))
+}

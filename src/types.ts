@@ -24,6 +24,11 @@ export interface BrowserProfile {
   fingerprint: ProfileFingerprint;
 }
 
+export interface DeletedProfileEntry {
+  profile: BrowserProfile;
+  deletedAt: string;
+}
+
 export interface AppConfig {
   accentColor: string;
   backgroundPreset: "nebula" | "grid" | "obsidian" | "waves" | "custom" | string;

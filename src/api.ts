@@ -6,6 +6,7 @@ import type {
   BrowserProfile,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
+  DeletedProfileEntry,
   EnvironmentStatus,
   GxTelemetry,
   LogEntry,
@@ -28,6 +29,8 @@ export const clearLogs = () => invoke<void>("clear_logs");
 
 // Profiles & Camoufox
 export const getProfiles = () => invoke<BrowserProfile[]>("get_profiles");
+export const getDeletedProfiles = () =>
+  invoke<DeletedProfileEntry[]>("get_deleted_profiles");
 export const getRunningProfiles = () => invoke<string[]>("get_running_profiles");
 export const createProfile = (input: {
   name: string;
@@ -44,6 +47,10 @@ export const regenerateProfileFingerprint = (profileId: string, osPreset: string
   invoke<BrowserProfile>("regenerate_profile_fingerprint", { profileId, osPreset });
 export const deleteProfile = (profileId: string) =>
   invoke<void>("delete_profile", { profileId });
+export const restoreProfile = (profileId: string) =>
+  invoke<BrowserProfile>("restore_profile", { profileId });
+export const purgeDeletedProfile = (profileId: string) =>
+  invoke<void>("purge_deleted_profile", { profileId });
 export const launchProfile = (profileId: string) =>
   invoke<void>("launch_profile", { profileId });
 export const stopProfile = (profileId: string) =>

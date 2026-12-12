@@ -55,6 +55,7 @@ import {
   stopProfile,
   toggleProfileMenu,
   updateConfig,
+  updateProfile,
 } from "./api";
 import { GxControlView } from "./components/GxControlView";
 import { LogsUpdatesView } from "./components/LogsUpdatesView";
@@ -152,7 +153,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.3.3");
+  const [appVersion, setAppVersion] = useState("0.3.4");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -415,6 +416,11 @@ export function App() {
     notes: string;
   }) => {
     await createProfile(input);
+    setProfiles(await getProfiles());
+  };
+
+  const handleUpdateProfile = async (profile: BrowserProfile) => {
+    await updateProfile(profile);
     setProfiles(await getProfiles());
   };
 
@@ -813,6 +819,7 @@ export function App() {
               onLaunch={handleLaunchProfile}
               onStop={handleStopProfile}
               onCreate={handleCreateProfile}
+              onUpdate={handleUpdateProfile}
               onDelete={handleDeleteProfile}
               onRestore={handleRestoreProfile}
               onPurgeDeleted={handlePurgeDeletedProfile}

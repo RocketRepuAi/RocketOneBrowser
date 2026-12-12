@@ -6,6 +6,7 @@ import {
   Globe,
   History,
   Monitor,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -37,6 +38,7 @@ interface ProfilesViewProps {
     osPreset: string;
     notes: string;
   }) => Promise<void>;
+  onUpdate: (profile: BrowserProfile) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onRestore: (id: string) => Promise<void>;
   onPurgeDeleted: (id: string) => Promise<void>;
@@ -68,6 +70,7 @@ export function ProfilesView({
   onLaunch,
   onStop,
   onCreate,
+  onUpdate,
   onDelete,
   onRestore,
   onPurgeDeleted,
@@ -76,6 +79,9 @@ export function ProfilesView({
 }: ProfilesViewProps) {
   const [subTab, setSubTab] = useState<"active" | "history">("active");
   const [showCreate, setShowCreate] = useState(false);
+  const [editingProfile, setEditingProfile] = useState<BrowserProfile | null>(
+    null
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
@@ -417,6 +423,14 @@ export function ProfilesView({
 
                       <div className="flex items-center gap-1 shrink-0">
                         <button
+                          onClick={() => setEditingProfile({ ...p })}
+                          disabled={isBusy}
+                          className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer disabled:opacity-30"
+                          title="Редактировать профиль (название, прокси, заметки)"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           onClick={() => handleRegenClick(p)}
                           disabled={isBusy}
                           className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer disabled:opacity-30"
@@ -682,6 +696,180 @@ export function ProfilesView({
                 className="px-5 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 cursor-pointer"
               >
                 Создать профиль
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Profile Modal (preserves existing fingerprint & cookies) */}
+      {editingProfile && (
+        <div
+          onClick={() => setEditingProfile(null)}
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError(null);
+              try {
+                await onUpdate({
+                  ...editingProfile,
+                  name: editingProfile.name.trim() || "Профиль",
+                });
+                setEditingProfile(null);
+              } catch (err) {
+                setError(String(err));
+              }
+            }}
+            className="w-full max-w-md bg-[#121418] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  Редактировать профиль
+                </h3>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  Отпечаток устройства и куки останутся без изменений
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingProfile(null)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                Название профиля
+              </label>
+              <input
+                type="text"
+                value={editingProfile.name}
+                onChange={(e) =>
+                  setEditingProfile({ ...editingProfile, name: e.target.value })
+                }
+                className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-sm text-white outline-none"
+                autoFocus
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                Метка / тег
+              </label>
+              <input
+                type="text"
+                value={editingProfile.tag}
+                onChange={(e) =>
+                  setEditingProfile({ ...editingProfile, tag: e.target.value })
+                }
+                className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1.5">
+                Цвет метки
+              </label>
+              <div className="flex items-center gap-2">
+                {TAG_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() =>
+                      setEditingProfile({ ...editingProfile, tagColor: c })
+                    }
+                    className={`w-6 h-6 rounded-md cursor-pointer transition ${
+                      editingProfile.tagColor === c
+                        ? "ring-2 ring-white scale-110"
+                        : "opacity-75 hover:opacity-100"
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">
+                Режим сети
+              </label>
+              <select
+                value={editingProfile.networkMode}
+                onChange={(e) =>
+                  setEditingProfile({
+                    ...editingProfile,
+                    networkMode: e.target.value,
+                  })
+                }
+                className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+              >
+                <option value="zapretone">
+                  Встроенный ZapretOne (бесплатный обход)
+                </option>
+                <option value="custom">
+                  Свой прокси (SOCKS5 / HTTP — свой IP)
+                </option>
+                <option value="direct">Прямое подключение</option>
+              </select>
+            </div>
+
+            {editingProfile.networkMode === "custom" && (
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Адрес прокси
+                </label>
+                <input
+                  type="text"
+                  value={editingProfile.customProxy}
+                  onChange={(e) =>
+                    setEditingProfile({
+                      ...editingProfile,
+                      customProxy: e.target.value,
+                    })
+                  }
+                  placeholder="socks5://user:pass@1.2.3.4:1080 или http://..."
+                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-sm text-white outline-none font-mono"
+                />
+                {runningIds.includes(editingProfile.id) && (
+                  <p className="text-[11px] text-amber-400/90 mt-1">
+                    Профиль запущен — новый прокси применится после его перезапуска.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1">Заметки</label>
+              <input
+                type="text"
+                value={editingProfile.notes}
+                onChange={(e) =>
+                  setEditingProfile({ ...editingProfile, notes: e.target.value })
+                }
+                placeholder="Короткое описание профиля"
+                className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+              />
+            </div>
+
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingProfile(null)}
+                className="px-4 py-2 rounded-lg text-xs text-zinc-300 bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 cursor-pointer"
+              >
+                Сохранить
               </button>
             </div>
           </form>

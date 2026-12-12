@@ -332,9 +332,58 @@ fn format_win_cmdline(exe: &Path, args: &[String]) -> String {
     parts.join(" ")
 }
 
+#[cfg(target_os = "windows")]
+fn wait_service_stopped(timeout_ms: u64) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    while std::time::Instant::now() < deadline {
+        let out = Command::new("sc")
+            .args(["query", SERVICE_NAME])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                if text.contains("STOPPED") || !o.status.success() {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn is_service_running() -> bool {
+    Command::new("sc")
+        .args(["query", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("RUNNING"))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn is_access_denied(out: &std::process::Output) -> bool {
+    let code = out.status.code().unwrap_or(-1);
+    if code == 5 {
+        return true;
+    }
+    let combined = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout).to_lowercase(),
+        String::from_utf8_lossy(&out.stderr).to_lowercase()
+    );
+    combined.contains("access is denied")
+        || combined.contains("отказано в доступе")
+        || combined.contains("error 5")
+        || combined.contains("ошибка 5")
+}
+
 /// Starts Zapret using the `RocketOneZapret` Windows service.
-/// First time ever: asks UAC ONCE to register the service and grant the current interactive user
-/// start/stop/config rights (`sc sdset`). Every ON/OFF/strategy switch afterward has ZERO UAC!
+/// First time ever: asks UAC ONCE to register the service, write the exact unmangled `ImagePath`
+/// in the registry, and grant Interactive + Authenticated Users (`IU`, `AU`) config/start/stop rights.
+/// Every subsequent ON/OFF/strategy switch runs as a normal user with ZERO UAC prompts!
 pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), String> {
     let root = zapret_dir();
     ensure_user_lists(&root);
@@ -350,53 +399,83 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
     #[cfg(target_os = "windows")]
     {
         let bin_path = format_win_cmdline(&parsed.executable, &parsed.args);
+        let mut need_elevated_setup = !service_exists();
 
-        if service_exists() {
-            // Stop existing instance, update strategy binPath, and start — ZERO UAC!
-            let _ = Command::new("sc")
+        if !need_elevated_setup {
+            // Stop existing instance and wait until fully STOPPED so WinDivert unloads cleanly
+            let stop_out = Command::new("sc")
                 .args(["stop", SERVICE_NAME])
                 .creation_flags(CREATE_NO_WINDOW)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            std::thread::sleep(std::time::Duration::from_millis(350));
+                .output();
+            if let Ok(ref o) = stop_out {
+                if is_access_denied(o) {
+                    need_elevated_setup = true;
+                }
+            }
+            if !need_elevated_setup {
+                wait_service_stopped(4000);
 
-            let cfg_ok = Command::new("sc")
-                .args(["config", SERVICE_NAME, "binPath=", &bin_path])
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-
-            if cfg_ok {
-                let start_ok = Command::new("sc")
-                    .args(["start", SERVICE_NAME])
+                // Update strategy binPath directly via Rust Command (proper Win32 argv quoting, ZERO UAC)
+                let cfg_out = Command::new("sc")
+                    .args(["config", SERVICE_NAME, "binPath=", &bin_path])
                     .creation_flags(CREATE_NO_WINDOW)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false);
-                if start_ok {
-                    return Ok(());
+                    .output()
+                    .map_err(|e| format!("Ошибка sc config: {e}"))?;
+
+                if is_access_denied(&cfg_out) {
+                    need_elevated_setup = true;
+                } else if !cfg_out.status.success() {
+                    let msg = String::from_utf8_lossy(&cfg_out.stdout).trim().to_string();
+                    return Err(format!("Не удалось обновить параметры службы Zapret: {msg}"));
+                } else {
+                    let start_out = Command::new("sc")
+                        .args(["start", SERVICE_NAME])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                        .map_err(|e| format!("Ошибка sc start: {e}"))?;
+
+                    if start_out.status.success() || is_service_running() {
+                        return Ok(());
+                    }
+                    if is_access_denied(&start_out) {
+                        need_elevated_setup = true;
+                    } else {
+                        let msg = format!(
+                            "{} {}",
+                            String::from_utf8_lossy(&start_out.stdout).trim(),
+                            String::from_utf8_lossy(&start_out.stderr).trim()
+                        );
+                        return Err(format!("Служба Zapret не запустилась: {}", msg.trim()));
+                    }
                 }
             }
         }
 
-        // One-time elevated service installation + ACL grant for Interactive Users (IU)
+        if !need_elevated_setup {
+            return Ok(());
+        }
+
+        // One-time elevated service installation:
+        // Write ImagePath via Registry Set-ItemProperty so PowerShell NEVER strips inner quotes!
         let bin_ps = bin_path.replace('\'', "''");
+        let log_path = crate::config::app_data_dir().join("zapret_service_setup.log");
+        let log_ps = log_path.to_string_lossy().replace('\'', "''");
         let setup_ps = format!(
-            "netsh interface tcp set global timestamps=enabled | Out-Null; \
-             sc.exe stop {SERVICE_NAME} | Out-Null; \
-             sc.exe delete {SERVICE_NAME} | Out-Null; \
-             Start-Sleep -Milliseconds 300; \
-             sc.exe create {SERVICE_NAME} binPath= '{bin_ps}' start= demand DisplayName= 'RocketOne Zapret' | Out-Null; \
-             sc.exe sdset {SERVICE_NAME} 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCDCLCSWRPWPDTLOCRRC;;;IU)' | Out-Null; \
-             sc.exe start {SERVICE_NAME} | Out-Null"
+            "$ErrorActionPreference = 'Continue'\r\n\
+             $binPath = '{bin_ps}'\r\n\
+             $logFile = '{log_ps}'\r\n\
+             netsh interface tcp set global timestamps=enabled | Out-Null\r\n\
+             sc.exe stop {SERVICE_NAME} | Out-Null\r\n\
+             Start-Sleep -Milliseconds 600\r\n\
+             sc.exe delete {SERVICE_NAME} | Out-Null\r\n\
+             Start-Sleep -Milliseconds 400\r\n\
+             $r1 = sc.exe create {SERVICE_NAME} binPath= 'placeholder' start= demand DisplayName= 'RocketOne Zapret' 2>&1\r\n\
+             Set-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\{SERVICE_NAME}' -Name 'ImagePath' -Value $binPath\r\n\
+             $r2 = sc.exe sdset {SERVICE_NAME} 'D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCDCLCSWRPWPDTLOCRRC;;;IU)(A;;CCDCLCSWRPWPDTLOCRRC;;;AU)' 2>&1\r\n\
+             $r3 = sc.exe start {SERVICE_NAME} 2>&1\r\n\
+             @($r1, $r2, $r3) | Out-File -FilePath $logFile -Encoding utf8\r\n"
         );
-        // Write tiny temp script so quoting of binPath args is 100% preserved through RunAs
+
         let script_path = crate::config::app_data_dir().join("setup_zapret_service.ps1");
         fs::write(&script_path, setup_ps)
             .map_err(|e| format!("Не удалось подготовить скрипт службы: {e}"))?;
@@ -419,11 +498,30 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
             .map_err(|e| format!("Ошибка установки службы Zapret: {e}"))?;
 
         let _ = fs::remove_file(&script_path);
+        let setup_log = fs::read_to_string(&log_path).unwrap_or_default();
+        let _ = fs::remove_file(&log_path);
 
-        if status.success() && service_exists() {
-            Ok(())
+        if !status.success() {
+            return Err("Установка службы Zapret отменена в окне UAC".to_string());
+        }
+
+        // Wait up to 2s for service to report RUNNING
+        for _ in 0..10 {
+            if is_service_running() {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+
+        if service_exists() {
+            let detail = setup_log.lines().last().unwrap_or("").trim();
+            if detail.is_empty() {
+                Err("Служба Zapret установлена, но процесс winws сразу завершился. Попробуйте другую стратегию.".to_string())
+            } else {
+                Err(format!("Служба Zapret не запустилась: {detail}"))
+            }
         } else {
-            Err("Не удалось запустить службу Zapret (отменено UAC или ошибка прав)".to_string())
+            Err("Не удалось зарегистрировать службу Zapret (проверьте права администратора)".to_string())
         }
     }
 
@@ -444,6 +542,7 @@ pub fn stop_zapret_service() {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
+            wait_service_stopped(3000);
             return;
         }
         for exe in ["winws2.exe", "winws.exe"] {

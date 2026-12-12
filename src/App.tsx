@@ -26,6 +26,7 @@ import {
   deleteProfile,
   disconnectZapret,
   focusEmbeddedProfile,
+  getActiveBrowser,
   getAppVersion,
   getConfig,
   getEnvironmentStatus,
@@ -140,7 +141,8 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.2.2");
+  const [appVersion, setAppVersion] = useState("0.2.3");
+  const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
   const [lastProfileId, setLastProfileId] = useState<string>(DEFAULT_BROWSER_ID);
@@ -191,6 +193,7 @@ export function App() {
     ]);
     setConfig(c);
     setEnv(e);
+    setEnvLoaded(true);
     setProfiles(p);
     setRunningIds(r);
     setZapretStatus(z);
@@ -202,31 +205,41 @@ export function App() {
     const unlisteners: Array<() => void> = [];
 
     (async () => {
-      const [c, e, p, r, z, initialLogs, ver] = await Promise.all([
-        getConfig(),
-        getEnvironmentStatus(),
-        getProfiles(),
-        getRunningProfiles(),
-        getZapretStatus(),
-        getLogs(),
-        getAppVersion(),
-      ]);
-      if (!mounted) return;
-      setConfig(c);
-      setEnv(e);
-      setProfiles(p);
-      setRunningIds(r);
-      setZapretStatus(z);
-      setLogs(initialLogs);
-      setAppVersion(ver);
+      try {
+        const [c, e, p, r, z, initialLogs, ver, activeNow] = await Promise.all([
+          getConfig(),
+          getEnvironmentStatus(),
+          getProfiles(),
+          getRunningProfiles(),
+          getZapretStatus(),
+          getLogs(),
+          getAppVersion(),
+          getActiveBrowser(),
+        ]);
+        if (!mounted) return;
+        setConfig(c);
+        setEnv(e);
+        setEnvLoaded(true);
+        setProfiles(p);
+        setRunningIds(r);
+        setZapretStatus(z);
+        setLogs(initialLogs);
+        setAppVersion(ver);
 
-      if (!e.camoufoxInstalled && !c.onboardingCompleted) {
-        setShowWizard(true);
-      } else if (e.camoufoxInstalled && r.length === 0) {
-        // Chrome-like startup: immediately launch standard no-profile browser with restored tabs!
-        setLastProfileId(DEFAULT_BROWSER_ID);
-        setTab("browser");
-        launchProfile(DEFAULT_BROWSER_ID).catch(() => {});
+        if (activeNow) {
+          setActiveBrowserId(activeNow);
+          setLastProfileId(activeNow);
+          setTab("browser");
+        } else if (!e.camoufoxInstalled && !c.onboardingCompleted) {
+          setShowWizard(true);
+        } else if (e.camoufoxInstalled && r.length === 0) {
+          // Chrome-like startup: immediately launch standard no-profile browser with restored tabs!
+          setLastProfileId(DEFAULT_BROWSER_ID);
+          setTab("browser");
+          launchProfile(DEFAULT_BROWSER_ID).catch(() => {});
+        }
+      } catch {
+        if (mounted) setEnvLoaded(true);
       }
 
       unlisteners.push(
@@ -685,11 +698,11 @@ export function App() {
             <div className="h-full w-full flex flex-col items-center justify-center gap-3 text-zinc-500 select-none">
               <Rocket className="w-8 h-8 gx-accent-text opacity-70" />
               <div className="text-xs font-medium text-zinc-400">
-                {env.camoufoxInstalled
+                {!envLoaded || env.camoufoxInstalled
                   ? "Запуск браузера…"
                   : "Движок Camoufox не установлен"}
               </div>
-              {!env.camoufoxInstalled && (
+              {envLoaded && !env.camoufoxInstalled && (
                 <button
                   type="button"
                   onClick={() => setShowWizard(true)}

@@ -12,7 +12,70 @@ pub struct GxTelemetry {
     pub active_profiles_count: usize,
 }
 
-/// Measures actual RAM (GB) and CPU (%) consumed by all running Camoufox processes.
+#[cfg(target_os = "windows")]
+mod win_mem {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    };
+
+    #[repr(C)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn K32GetProcessMemoryInfo(
+            process: HANDLE,
+            ppsmemcounters: *mut ProcessMemoryCountersEx,
+            cb: u32,
+        ) -> i32;
+        fn K32EmptyWorkingSet(hprocess: HANDLE) -> i32;
+    }
+
+    /// Returns private memory bytes (matches Task Manager without double-counting shared xul.dll).
+    pub fn process_private_bytes(pid: u32) -> Option<u64> {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut pmc: ProcessMemoryCountersEx = std::mem::zeroed();
+            pmc.cb = std::mem::size_of::<ProcessMemoryCountersEx>() as u32;
+            let ok = K32GetProcessMemoryInfo(h, &mut pmc, pmc.cb);
+            CloseHandle(h);
+            if ok != 0 {
+                // Min of private_usage and working_set_size closely matches Task Manager "Active Private Working Set"
+                Some((pmc.private_usage.min(pmc.working_set_size)) as u64)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn trim_process_working_set(pid: u32) {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
+            if !h.is_null() {
+                let _ = K32EmptyWorkingSet(h);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+
+/// Measures actual private RAM (GB) and CPU (%) consumed by all running Camoufox processes.
 pub fn sample_camoufox_resources(sys: &mut System) -> (f64, f64, f32) {
     sys.refresh_processes(ProcessesToUpdate::All, true);
     sys.refresh_memory();
@@ -20,10 +83,18 @@ pub fn sample_camoufox_resources(sys: &mut System) -> (f64, f64, f32) {
     let mut total_bytes: u64 = 0;
     let mut total_cpu: f32 = 0.0;
 
-    for process in sys.processes().values() {
+    for (pid, process) in sys.processes() {
         let name = process.name().to_string_lossy().to_lowercase();
         if name.contains("camoufox") || name.contains("firefox") {
-            total_bytes = total_bytes.saturating_add(process.memory());
+            #[cfg(target_os = "windows")]
+            let bytes = win_mem::process_private_bytes(pid.as_u32())
+                .unwrap_or_else(|| process.memory());
+            #[cfg(not(target_os = "windows"))]
+            let bytes = {
+                let _ = pid;
+                process.memory()
+            };
+            total_bytes = total_bytes.saturating_add(bytes);
             total_cpu += process.cpu_usage();
         }
     }
@@ -38,6 +109,22 @@ pub fn sample_camoufox_resources(sys: &mut System) -> (f64, f64, f32) {
         (total_system_ram_gb * 10.0).round() / 10.0,
         (normalized_cpu * 10.0).round() / 10.0,
     )
+}
+
+/// Trims unused working-set RAM pages of Camoufox processes when switching profiles,
+/// releasing hundreds of MB of idle memory back to Windows while keeping all tabs alive.
+pub fn trim_camoufox_working_sets() {
+    #[cfg(target_os = "windows")]
+    {
+        let mut sys = System::new();
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        for (pid, process) in sys.processes() {
+            let name = process.name().to_string_lossy().to_lowercase();
+            if name.contains("camoufox") || name.contains("firefox") {
+                win_mem::trim_process_working_set(pid.as_u32());
+            }
+        }
+    }
 }
 
 /// Applies real Windows Job Object RAM & CPU limits to a launched Camoufox process tree.

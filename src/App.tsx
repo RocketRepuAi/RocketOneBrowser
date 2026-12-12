@@ -143,7 +143,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.2.5");
+  const [appVersion, setAppVersion] = useState("0.2.6");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -479,18 +479,9 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0c0e] text-zinc-100 overflow-hidden border-t-2 border-[var(--accent)]">
-      {/* Unified Chrome/Opera GX-style Draggable Top Bar */}
-      <header
-        data-tauri-drag-region
-        onDoubleClick={() => {
-          if (isTauri()) getCurrentWindow().toggleMaximize().catch(() => {});
-        }}
-        className="h-10 bg-[#090a0c] border-b border-zinc-800/80 pl-3 pr-1 flex items-center justify-between gap-3 shrink-0"
-      >
-        <div
-          data-tauri-drag-region
-          className="flex items-center gap-2 min-w-0 overflow-x-auto flex-1 h-full"
-        >
+      {/* Unified Chrome/Opera GX-style Top Bar (drag region isolated to empty spacer so tab drag-and-drop is 100% smooth) */}
+      <header className="h-10 bg-[#090a0c] border-b border-zinc-800/80 pl-3 pr-1 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1 h-full overflow-x-auto">
           <button
             onClick={() => {
               if (activeBrowserId) {
@@ -517,6 +508,15 @@ export function App() {
             activeBrowserId={activeBrowserId}
             onSelect={handleSwitchToProfile}
             onClose={handleStopProfile}
+          />
+
+          {/* Dedicated empty window drag & double-click-maximize region */}
+          <div
+            data-tauri-drag-region
+            onDoubleClick={() => {
+              if (isTauri()) getCurrentWindow().toggleMaximize().catch(() => {});
+            }}
+            className="flex-1 min-w-[24px] h-full"
           />
         </div>
 
@@ -549,21 +549,43 @@ export function App() {
           </button>
 
           <button
+            disabled={
+              zapretStatus.phase === "startingZapret" ||
+              zapretStatus.phase === "connectingCloudflare" ||
+              zapretStatus.phase === "disconnecting"
+            }
             onClick={() =>
               isZapretConnected ? handleDisconnectZapret() : handleConnectZapret()
             }
-            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition cursor-pointer flex items-center gap-1.5 disabled:opacity-75 ${
               isZapretConnected
                 ? "gx-accent-soft gx-accent-text border gx-accent-border"
+                : zapretStatus.phase === "error"
+                ? "bg-red-950/70 text-red-300 border border-red-800/60"
                 : "bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300"
             }`}
           >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
-                isZapretConnected ? "gx-accent-bg" : "bg-zinc-500"
+                isZapretConnected
+                  ? "gx-accent-bg"
+                  : zapretStatus.phase === "startingZapret" ||
+                    zapretStatus.phase === "connectingCloudflare"
+                  ? "bg-amber-400 animate-pulse"
+                  : zapretStatus.phase === "error"
+                  ? "bg-red-400"
+                  : "bg-zinc-500"
               }`}
             />
-            {isZapretConnected ? "ZapretOne ВКЛ" : "ZapretOne ВЫКЛ"}
+            {isZapretConnected
+              ? "ZapretOne ВКЛ"
+              : zapretStatus.phase === "startingZapret"
+              ? "Zapret…"
+              : zapretStatus.phase === "connectingCloudflare"
+              ? "Cloudflare…"
+              : zapretStatus.phase === "disconnecting"
+              ? "Отключение…"
+              : "ZapretOne ВЫКЛ"}
           </button>
 
           {/* Integrated Chrome/Opera GX Window Controls */}

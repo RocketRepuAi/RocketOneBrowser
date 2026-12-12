@@ -604,9 +604,13 @@ async fn focus_embedded_profile(
             }
         }
     }
+    let running_count = running.len();
     drop(running);
     *state.active_embedded_profile.lock().await = Some(profile_id.clone());
     let _ = app.emit("active-browser-changed", Some(profile_id));
+    if running_count > 1 {
+        tokio::task::spawn_blocking(gx_control::trim_camoufox_working_sets);
+    }
     Ok(())
 }
 
@@ -898,14 +902,23 @@ async fn connect_zapret(
 
     if let Err(err) = start_res {
         push_log(&app, &state, "error", &err).await;
-        let mut s = state.zapret_status.lock().await;
-        s.phase = ConnectionPhase::Error;
-        s.error_message = Some(err.clone());
+        {
+            let mut s = state.zapret_status.lock().await;
+            s.phase = ConnectionPhase::Error;
+            s.error_message = Some(err.clone());
+        }
         emit_zapret_status(&app, &state).await;
         return Err(err);
     }
 
-    tokio::time::sleep(Duration::from_millis(1400)).await;
+    push_log(
+        &app,
+        &state,
+        "info",
+        "Служба Zapret запущена — подключение Cloudflare One…",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
 
     {
         let mut s = state.zapret_status.lock().await;
@@ -913,25 +926,52 @@ async fn connect_zapret(
     }
     emit_zapret_status(&app, &state).await;
 
-    let _ = cloudflare::ensure_registered();
-    let _ = cloudflare::set_mode(&cfg.cloudflare_mode);
+    let cf_mode = cfg.cloudflare_mode.clone();
+    let cf_connect_res = tokio::task::spawn_blocking(move || {
+        let _ = cloudflare::ensure_registered();
+        let _ = cloudflare::set_mode(&cf_mode);
+        cloudflare::connect()
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))?;
 
-    if let Err(err) = cloudflare::connect() {
+    if let Err(err) = cf_connect_res {
+        push_log(
+            &app,
+            &state,
+            "error",
+            format!("Ошибка подключения Cloudflare One: {err}"),
+        )
+        .await;
         stop_zapret_internal(&state).await;
-        let mut s = state.zapret_status.lock().await;
-        s.phase = ConnectionPhase::Error;
-        s.error_message = Some(err.clone());
+        {
+            let mut s = state.zapret_status.lock().await;
+            s.phase = ConnectionPhase::Error;
+            s.error_message = Some(err.clone());
+        }
         emit_zapret_status(&app, &state).await;
         return Err(err);
     }
 
     if let Err(err) = wait_for_warp_connected(15, &state.cancel_probe).await {
-        let _ = cloudflare::disconnect();
+        push_log(
+            &app,
+            &state,
+            "error",
+            format!("Cloudflare One не подключился: {err}"),
+        )
+        .await;
+        let _ = tokio::task::spawn_blocking(cloudflare::disconnect).await;
         stop_zapret_internal(&state).await;
-        let mut s = state.zapret_status.lock().await;
-        s.phase = ConnectionPhase::Error;
-        s.error_message = Some(err.clone());
-        s.warp_status = cloudflare::get_status();
+        let warp_now = tokio::task::spawn_blocking(cloudflare::get_status)
+            .await
+            .unwrap_or(WarpStatus::Disconnected);
+        {
+            let mut s = state.zapret_status.lock().await;
+            s.phase = ConnectionPhase::Error;
+            s.error_message = Some(err.clone());
+            s.warp_status = warp_now;
+        }
         emit_zapret_status(&app, &state).await;
         return Err(err);
     }
@@ -941,7 +981,7 @@ async fn connect_zapret(
         &app,
         &state,
         "success",
-        format!("ZapretOne активен: {chosen}"),
+        format!("ZapretOne активен: {chosen} + Cloudflare One"),
     )
     .await;
 

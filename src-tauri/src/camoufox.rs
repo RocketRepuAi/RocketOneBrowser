@@ -447,7 +447,7 @@ toolbar {{
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 2. user.js: Monolithic borderless client area (inTitlebar=0), session restore, bookmarks bar, tab groups
+    // 2. user.js: Monolithic borderless client area (inTitlebar=0), memory saver, session restore, bookmarks bar, tab groups
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
@@ -457,6 +457,11 @@ user_pref("browser.startup.page", 3);
 user_pref("browser.sessionstore.resume_from_crash", true);
 user_pref("browser.toolbars.bookmarks.visibility", "always");
 user_pref("browser.tabs.groups.enabled", true);
+user_pref("dom.ipc.processCount", 2);
+user_pref("browser.sessionhistory.max_total_viewers", 2);
+user_pref("browser.cache.memory.capacity", 32768);
+user_pref("browser.tabs.unloadOnLowMemory", true);
+user_pref("browser.tabs.min_inactive_duration_before_unload", 180000);
 user_pref("network.proxy.type", 1);
 user_pref("network.proxy.http", "127.0.0.1");
 user_pref("network.proxy.http_port", {local_proxy_port});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus, Globe, X } from "lucide-react";
 import { DEFAULT_BROWSER_ID } from "../api";
 import type { BrowserProfile } from "../types";
@@ -54,10 +54,16 @@ export function SessionTabStrip({
   const [groups, setGroups] = useState<SessionTabGroup[]>(() =>
     loadJson<SessionTabGroup[]>(GROUPS_KEY, [])
   );
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [hoverGroupId, setHoverGroupId] = useState<string | null>(null);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
+
+  const dragStateRef = useRef<{
+    id: string;
+    startX: number;
+    moved: boolean;
+  } | null>(null);
 
   useEffect(() => {
     try {
@@ -75,12 +81,14 @@ export function SessionTabStrip({
     }
   }, [groups]);
 
-  // Keep tabOrder synced with currently runningIds (preserve user's custom order)
   const orderedIds = useMemo(() => {
     const existing = tabOrder.filter((id) => runningIds.includes(id));
     const added = runningIds.filter((id) => !existing.includes(id));
     return [...existing, ...added];
   }, [tabOrder, runningIds]);
+
+  const orderedIdsRef = useRef<string[]>(orderedIds);
+  orderedIdsRef.current = orderedIds;
 
   const groupByMember = useMemo(() => {
     const map = new Map<string, SessionTabGroup>();
@@ -94,13 +102,12 @@ export function SessionTabStrip({
     return map;
   }, [groups, runningIds]);
 
-  if (runningIds.length <= 1 && groups.length === 0) {
-    return null;
-  }
+  const groupByMemberRef = useRef(groupByMember);
+  groupByMemberRef.current = groupByMember;
 
   const moveTab = (sourceId: string, targetId: string) => {
     if (sourceId === targetId) return;
-    const base = [...orderedIds];
+    const base = [...orderedIdsRef.current];
     const fromIdx = base.indexOf(sourceId);
     const toIdx = base.indexOf(targetId);
     if (fromIdx === -1 || toIdx === -1) return;
@@ -108,8 +115,7 @@ export function SessionTabStrip({
     base.splice(toIdx, 0, sourceId);
     setTabOrder(base);
 
-    // Match target tab's group membership (drag into or out of group smoothly)
-    const targetGroup = groupByMember.get(targetId);
+    const targetGroup = groupByMemberRef.current.get(targetId);
     setGroups((prev) =>
       prev
         .map((g) => {
@@ -119,7 +125,7 @@ export function SessionTabStrip({
           }
           return { ...g, memberIds: without };
         })
-        .filter((g) => g.memberIds.some((m) => runningIds.includes(m)))
+        .filter((g) => g.memberIds.length > 0)
     );
   };
 
@@ -136,6 +142,68 @@ export function SessionTabStrip({
         .filter((g) => g.memberIds.length > 0)
     );
   };
+
+  // Smooth Chrome-style live Pointer Events drag-and-drop (immune to Tauri window drag-region!)
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (!ds) return;
+      if (!ds.moved && Math.abs(e.clientX - ds.startX) > 5) {
+        ds.moved = true;
+        setDraggingId(ds.id);
+      }
+      if (!ds.moved) return;
+
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      const tabEl = els.find((el) => el.hasAttribute("data-session-tab-id"));
+      const grpEl = els.find((el) => el.hasAttribute("data-session-group-id"));
+
+      if (tabEl) {
+        const targetId = tabEl.getAttribute("data-session-tab-id");
+        setHoverGroupId(null);
+        if (targetId && targetId !== ds.id) {
+          moveTab(ds.id, targetId);
+        }
+      } else if (grpEl) {
+        const gid = grpEl.getAttribute("data-session-group-id");
+        setHoverGroupId(gid);
+      } else {
+        setHoverGroupId(null);
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (!ds) return;
+      dragStateRef.current = null;
+
+      if (ds.moved) {
+        const els = document.elementsFromPoint(e.clientX, e.clientY);
+        const grpEl = els.find((el) => el.hasAttribute("data-session-group-id"));
+        if (grpEl) {
+          const gid = grpEl.getAttribute("data-session-group-id");
+          if (gid) assignToGroup(ds.id, gid);
+        }
+      } else {
+        onSelect(ds.id);
+      }
+      setDraggingId(null);
+      setHoverGroupId(null);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+    };
+  }, [onSelect]);
+
+  if (runningIds.length <= 1 && groups.length === 0) {
+    return null;
+  }
 
   const removeFromGroup = (memberId: string) => {
     setGroups((prev) =>
@@ -196,7 +264,6 @@ export function SessionTabStrip({
     setEditingGroupId(null);
   };
 
-  // Build ordered render sequence: groups appear at the position of their first member tab
   const renderedGroupIds = new Set<string>();
   const items: Array<
     | { kind: "group"; group: SessionTabGroup; members: string[] }
@@ -208,7 +275,9 @@ export function SessionTabStrip({
     if (grp) {
       if (!renderedGroupIds.has(grp.id)) {
         renderedGroupIds.add(grp.id);
-        const members = orderedIds.filter((id) => groupByMember.get(id)?.id === grp.id);
+        const members = orderedIds.filter(
+          (id) => groupByMember.get(id)?.id === grp.id
+        );
         items.push({ kind: "group", group: grp, members });
       }
     } else {
@@ -221,37 +290,19 @@ export function SessionTabStrip({
     const prof = isDef ? null : profiles.find((p) => p.id === rid);
     if (!isDef && !prof) return null;
     const isActiveTab = activeBrowserId === rid;
-    const isDropHere = dropTarget === `tab:${rid}` && dragId !== rid;
+    const isDragging = draggingId === rid;
 
     return (
       <div
         key={rid}
-        draggable
-        onDragStart={(e) => {
-          setDragId(rid);
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", rid);
+        data-session-tab-id={rid}
+        onMouseDown={(e) => e.stopPropagation()}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          if ((e.target as HTMLElement).closest("button")) return;
+          e.stopPropagation();
+          dragStateRef.current = { id: rid, startX: e.clientX, moved: false };
         }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.dataTransfer.dropEffect = "move";
-          if (dropTarget !== `tab:${rid}`) setDropTarget(`tab:${rid}`);
-        }}
-        onDragLeave={() => {
-          if (dropTarget === `tab:${rid}`) setDropTarget(null);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          const source = dragId || e.dataTransfer.getData("text/plain");
-          if (source) moveTab(source, rid);
-          setDragId(null);
-          setDropTarget(null);
-        }}
-        onDragEnd={() => {
-          setDragId(null);
-          setDropTarget(null);
-        }}
-        onClick={() => onSelect(rid)}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -263,8 +314,8 @@ export function SessionTabStrip({
         }}
         title={
           groupColor
-            ? "Перетащите для смены порядка • ПКМ — убрать из группы"
-            : "Перетащите для смены порядка • ПКМ — создать группу"
+            ? "Потяните для смены порядка • ПКМ — убрать из группы"
+            : "Потяните для смены порядка • ПКМ — создать группу"
         }
         style={
           groupColor
@@ -275,9 +326,7 @@ export function SessionTabStrip({
           isActiveTab
             ? "bg-[#15181d] text-white gx-accent-border"
             : "bg-[#0e1014] text-zinc-400 border-zinc-800/80 hover:text-zinc-200"
-        } ${isDropHere ? "ring-1 ring-[var(--accent)]" : ""} ${
-          dragId === rid ? "opacity-50" : ""
-        }`}
+        } ${isDragging ? "ring-1 ring-[var(--accent)] scale-[1.03] z-10" : ""}`}
       >
         {isDef ? (
           <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
@@ -307,15 +356,15 @@ export function SessionTabStrip({
 
   return (
     <div
-      className="flex items-center gap-1.5 pl-2 border-l border-zinc-800 h-full"
-      onDragOver={(e) => e.preventDefault()}
+      className="flex items-center gap-1.5 pl-2 border-l border-zinc-800 h-full shrink-0"
+      onMouseDown={(e) => e.stopPropagation()}
     >
       {items.map((item) => {
         if (item.kind === "tab") {
           return renderTab(item.id);
         }
         const { group, members } = item;
-        const isGroupDrop = dropTarget === `grp:${group.id}`;
+        const isGroupDrop = hoverGroupId === group.id;
         const isEditing = editingGroupId === group.id;
 
         return (
@@ -325,21 +374,7 @@ export function SessionTabStrip({
           >
             {/* Chrome-style colored Group Pill */}
             <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                if (dropTarget !== `grp:${group.id}`)
-                  setDropTarget(`grp:${group.id}`);
-              }}
-              onDragLeave={() => {
-                if (dropTarget === `grp:${group.id}`) setDropTarget(null);
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                const source = dragId || e.dataTransfer.getData("text/plain");
-                if (source) assignToGroup(source, group.id);
-                setDragId(null);
-                setDropTarget(null);
-              }}
+              data-session-group-id={group.id}
               onClick={() => {
                 if (!isEditing) toggleGroupCollapse(group.id);
               }}

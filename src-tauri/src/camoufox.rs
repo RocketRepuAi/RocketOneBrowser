@@ -704,7 +704,7 @@ function startRocketOneAutomationAgent(win) {{
         const principal = Services.scriptSecurityManager.getSystemPrincipal();
         browser.loadURI(uri, {{ triggeringPrincipal: principal }});
         await new Promise((r) => win.setTimeout(r, 1200));
-        await postResult(cmdId, true, "Открыт " + targetUrl);
+        await postResult(cmdId, true, "Страница открыта");
         return;
       }}
 

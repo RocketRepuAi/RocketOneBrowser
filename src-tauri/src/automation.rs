@@ -236,7 +236,24 @@ pub fn automations_path() -> PathBuf {
 
 pub fn load_automations() -> Vec<AutomationScenario> {
     if let Ok(content) = fs::read_to_string(automations_path()) {
-        if let Ok(list) = serde_json::from_str::<Vec<AutomationScenario>>(&content) {
+        if let Ok(mut list) = serde_json::from_str::<Vec<AutomationScenario>>(&content) {
+            let mut migrated = false;
+            for sc in &mut list {
+                if sc.id == "sample_demo" {
+                    for st in &mut sc.steps {
+                        if matches!(
+                            st.label.as_str(),
+                            "Открыть GitHub" | "Подождать загрузку" | "Прокрутить вниз"
+                        ) {
+                            st.label.clear();
+                            migrated = true;
+                        }
+                    }
+                }
+            }
+            if migrated {
+                let _ = save_automations(&list);
+            }
             return list;
         }
     }

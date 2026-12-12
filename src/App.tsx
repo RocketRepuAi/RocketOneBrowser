@@ -185,7 +185,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.4.2");
+  const [appVersion, setAppVersion] = useState("0.4.3");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -197,6 +197,7 @@ export function App() {
     useState<ZapretReleaseInfo | null>(null);
 
   const profileBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sessionRestoredRef = useRef(false);
   const runningIdsRef = useRef<string[]>([]);
   runningIdsRef.current = runningIds;
   const activeBrowserIdRef = useRef<string | null>(null);
@@ -208,6 +209,21 @@ export function App() {
   const automationsRef = useRef<AutomationScenario[]>([]);
   automationsRef.current = automations;
   const lastUsedAtRef = useRef<Map<string, number>>(new Map());
+
+  // Persist open profile tabs & last active profile across browser/PC restarts and updates
+  useEffect(() => {
+    if (!sessionRestoredRef.current) return;
+    try {
+      localStorage.setItem("rocketone_open_tabs_v1", JSON.stringify(openTabIds));
+    } catch {}
+  }, [openTabIds]);
+
+  useEffect(() => {
+    if (!sessionRestoredRef.current) return;
+    try {
+      localStorage.setItem("rocketone_last_profile_v1", lastProfileId);
+    } catch {}
+  }, [lastProfileId]);
 
   // Ensure every running profile is reflected in openTabIds (hibernated tabs stay in openTabIds!)
   useEffect(() => {
@@ -346,6 +362,37 @@ export function App() {
         setLogs(initialLogs);
         setAppVersion(ver);
 
+        // Restore all previously open profile tabs & groups (like Chrome session restore)
+        let validSavedTabs: string[] = [];
+        let savedLast: string | null = null;
+        try {
+          const rawTabs = localStorage.getItem("rocketone_open_tabs_v1");
+          if (rawTabs) {
+            const parsed = JSON.parse(rawTabs);
+            if (Array.isArray(parsed)) {
+              const profileIds = new Set(p.map((pr) => pr.id));
+              validSavedTabs = parsed.filter(
+                (id): id is string =>
+                  typeof id === "string" &&
+                  (id === DEFAULT_BROWSER_ID || profileIds.has(id))
+              );
+            }
+          }
+          const rawLast = localStorage.getItem("rocketone_last_profile_v1");
+          if (
+            rawLast &&
+            (rawLast === DEFAULT_BROWSER_ID || p.some((pr) => pr.id === rawLast))
+          ) {
+            savedLast = rawLast;
+          }
+        } catch {}
+
+        const initialTabs = Array.from(new Set([...validSavedTabs, ...r]));
+        if (initialTabs.length > 0) {
+          setOpenTabIds(initialTabs);
+        }
+        sessionRestoredRef.current = true;
+
         if (activeNow) {
           setActiveBrowserId(activeNow);
           setLastProfileId(activeNow);
@@ -353,10 +400,14 @@ export function App() {
         } else if (!e.camoufoxInstalled && !c.onboardingCompleted) {
           setShowWizard(true);
         } else if (e.camoufoxInstalled && r.length === 0) {
-          // Chrome-like startup: immediately launch standard no-profile browser with restored tabs!
-          setLastProfileId(DEFAULT_BROWSER_ID);
+          // Restore last active profile (with all other previously open profile tabs kept ready in top bar!)
+          const targetToLaunch =
+            (savedLast && initialTabs.includes(savedLast) ? savedLast : null) ??
+            initialTabs[0] ??
+            DEFAULT_BROWSER_ID;
+          setLastProfileId(targetToLaunch);
           setTab("browser");
-          launchProfile(DEFAULT_BROWSER_ID).catch(() => {});
+          launchProfile(targetToLaunch).catch(() => {});
         }
       } catch {
         if (mounted) setEnvLoaded(true);

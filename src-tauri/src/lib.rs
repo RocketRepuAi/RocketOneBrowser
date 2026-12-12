@@ -113,6 +113,7 @@ pub struct AppState {
     pub logs: Mutex<Vec<LogEntry>>,
     pub cancel_probe: Arc<AtomicBool>,
     pub telemetry_active: Arc<AtomicBool>,
+    pub warp_socks_active: Arc<AtomicBool>,
     pub last_profile_menu_blur: Arc<std::sync::Mutex<Option<Instant>>>,
     pub bandwidth: Arc<BandwidthController>,
 }
@@ -139,6 +140,7 @@ impl AppState {
             logs: Mutex::new(Vec::new()),
             cancel_probe: Arc::new(AtomicBool::new(false)),
             telemetry_active: Arc::new(AtomicBool::new(false)),
+            warp_socks_active: Arc::new(AtomicBool::new(false)),
             last_profile_menu_blur: Arc::new(std::sync::Mutex::new(None)),
             bandwidth: bw,
         }
@@ -464,7 +466,7 @@ async fn launch_profile(
 
     let upstream = match profile.network_mode.as_str() {
         "zapretone" => UpstreamMode::ZapretOne {
-            use_warp_socks: cfg.cloudflare_mode == "proxy",
+            warp_socks_active: state.warp_socks_active.clone(),
         },
         "custom" => UpstreamMode::Custom(profile.custom_proxy.clone()),
         _ => UpstreamMode::Direct,
@@ -1029,16 +1031,25 @@ async fn connect_zapret(
     }
     emit_zapret_status(&app, &state).await;
 
-    let cf_mode = cfg.cloudflare_mode.clone();
+    let use_proxy_mode = cfg.browser_only_zapret || cfg.cloudflare_mode == "proxy";
+    let cf_mode = if use_proxy_mode {
+        "proxy".to_string()
+    } else {
+        cfg.cloudflare_mode.clone()
+    };
     let cf_connect_res = tokio::task::spawn_blocking(move || {
         let _ = cloudflare::ensure_registered();
         let _ = cloudflare::set_mode(&cf_mode);
+        if use_proxy_mode {
+            let _ = cloudflare::set_proxy_port(40000);
+        }
         cloudflare::connect()
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?;
 
     if let Err(err) = cf_connect_res {
+        state.warp_socks_active.store(false, Ordering::Relaxed);
         push_log(
             &app,
             &state,
@@ -1057,6 +1068,7 @@ async fn connect_zapret(
     }
 
     if let Err(err) = wait_for_warp_connected(15, &state.cancel_probe).await {
+        state.warp_socks_active.store(false, Ordering::Relaxed);
         push_log(
             &app,
             &state,
@@ -1079,12 +1091,19 @@ async fn connect_zapret(
         return Err(err);
     }
 
+    // Activate live local SOCKS5 routing for all open RocketOne browser profiles (zero restart needed!)
+    state.warp_socks_active.store(use_proxy_mode, Ordering::Relaxed);
+
     let latency = measure_connectivity(&cfg.test_url).await.ok();
     push_log(
         &app,
         &state,
         "success",
-        format!("ZapretOne активен: {chosen} + Cloudflare One"),
+        if use_proxy_mode {
+            format!("ZapretOne активен (только браузер): {chosen} + WARP SOCKS5")
+        } else {
+            format!("ZapretOne активен (весь ПК): {chosen} + Cloudflare One")
+        },
     )
     .await;
 
@@ -1107,6 +1126,7 @@ async fn disconnect_zapret(
     state: State<'_, AppState>,
 ) -> Result<ZapretStatusSnapshot, String> {
     state.cancel_probe.store(true, Ordering::Relaxed);
+    state.warp_socks_active.store(false, Ordering::Relaxed);
     {
         let mut s = state.zapret_status.lock().await;
         s.phase = ConnectionPhase::Disconnecting;
@@ -1114,18 +1134,21 @@ async fn disconnect_zapret(
     emit_zapret_status(&app, &state).await;
 
     if cloudflare::is_cloudflare_installed() {
-        let _ = cloudflare::disconnect();
+        let _ = tokio::task::spawn_blocking(cloudflare::disconnect).await;
         tokio::time::sleep(Duration::from_millis(450)).await;
     }
     stop_zapret_internal(&state).await;
 
+    let warp_now = tokio::task::spawn_blocking(cloudflare::get_status)
+        .await
+        .unwrap_or(WarpStatus::Disconnected);
     let snap = {
         let mut s = state.zapret_status.lock().await;
         s.phase = ConnectionPhase::Disconnected;
         s.active_strategy = None;
         s.latency_ms = None;
         s.error_message = None;
-        s.warp_status = cloudflare::get_status();
+        s.warp_status = warp_now;
         s.clone()
     };
     emit_zapret_status(&app, &state).await;

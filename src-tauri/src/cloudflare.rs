@@ -137,6 +137,11 @@ pub fn set_mode(mode: &str) -> Result<(), String> {
     run_warp_cli(&["mode", valid_mode]).map(|_| ())
 }
 
+pub fn set_proxy_port(port: u16) -> Result<(), String> {
+    let p = port.to_string();
+    run_warp_cli(&["proxy", "port", &p]).map(|_| ())
+}
+
 pub fn connect() -> Result<String, String> {
     run_warp_cli(&["connect"])
 }

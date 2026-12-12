@@ -1,5 +1,5 @@
 use base64::Engine;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -45,7 +45,7 @@ impl BandwidthController {
 #[derive(Debug, Clone)]
 pub enum UpstreamMode {
     Direct,
-    ZapretOne { use_warp_socks: bool },
+    ZapretOne { warp_socks_active: Arc<AtomicBool> },
     Custom(String),
 }
 
@@ -184,8 +184,8 @@ async fn connect_upstream(
         UpstreamMode::Direct => TcpStream::connect((host, port))
             .await
             .map_err(|e| e.to_string()),
-        UpstreamMode::ZapretOne { use_warp_socks } => {
-            if *use_warp_socks {
+        UpstreamMode::ZapretOne { warp_socks_active } => {
+            if warp_socks_active.load(Ordering::Relaxed) {
                 if let Ok(stream) =
                     connect_via_socks5("127.0.0.1", 40000, None, None, host, port).await
                 {

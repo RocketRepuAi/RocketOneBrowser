@@ -39,6 +39,7 @@ export interface AppConfig {
 
   selectedStrategy: string | null;
   cloudflareMode: string;
+  browserOnlyZapret: boolean;
   gameFilterEnabled: boolean;
   youtubeWsMode: string;
   testUrl: string;

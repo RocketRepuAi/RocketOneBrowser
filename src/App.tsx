@@ -88,7 +88,8 @@ const DEFAULT_CONFIG: AppConfig = {
   cpuLimitEnabled: false,
   cpuLimitPercent: 50,
   selectedStrategy: null,
-  cloudflareMode: "warp",
+  cloudflareMode: "proxy",
+  browserOnlyZapret: true,
   gameFilterEnabled: false,
   youtubeWsMode: "ws-disorder",
   testUrl: "https://discord.com/api/v10/gateway",
@@ -144,7 +145,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.3.1");
+  const [appVersion, setAppVersion] = useState("0.3.2");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);

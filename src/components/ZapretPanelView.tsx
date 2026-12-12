@@ -153,6 +153,30 @@ export function ZapretPanelView({
         {/* Strategy & Mode */}
         {!missing && (
           <div className="space-y-3 pt-2 border-t border-zinc-800/80">
+            <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#0b0d10] border border-zinc-800 cursor-pointer">
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  Только внутри браузера (как расширение)
+                </div>
+                <div className="text-[11px] text-zinc-400 mt-0.5">
+                  Трафик RocketOne идёт через локальный WARP SOCKS5 (127.0.0.1:40000) — игры и остальные приложения ПК не затрагиваются
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={config.browserOnlyZapret ?? true}
+                disabled={isBusy || isProbing}
+                onChange={(e) =>
+                  onChangeConfig({
+                    ...config,
+                    browserOnlyZapret: e.target.checked,
+                    cloudflareMode: e.target.checked ? "proxy" : "warp",
+                  })
+                }
+                className="w-4 h-4 accent-[var(--accent)] cursor-pointer shrink-0"
+              />
+            </label>
+
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label className="text-xs text-zinc-400">Стратегия Zapret</label>

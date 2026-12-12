@@ -94,6 +94,10 @@ pub fn default_speed_dial_tiles() -> Vec<SpeedDialTile> {
     ]
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -116,6 +120,8 @@ pub struct AppConfig {
     // ZapretOne settings
     pub selected_strategy: Option<String>,
     pub cloudflare_mode: String,
+    #[serde(default = "default_true")]
+    pub browser_only_zapret: bool,
     pub game_filter_enabled: bool,
     pub youtube_ws_mode: String,
     pub test_url: String,
@@ -155,7 +161,8 @@ impl Default for AppConfig {
             cpu_limit_enabled: false,
             cpu_limit_percent: 50,
             selected_strategy: None,
-            cloudflare_mode: "warp".to_string(),
+            cloudflare_mode: "proxy".to_string(),
+            browser_only_zapret: true,
             game_filter_enabled: false,
             youtube_ws_mode: "ws-disorder".to_string(),
             test_url: "https://discord.com/api/v10/gateway".to_string(),

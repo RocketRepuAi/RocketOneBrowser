@@ -113,6 +113,8 @@ pub struct AppState {
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
     pub logs: Mutex<Vec<LogEntry>>,
     pub cancel_probe: Arc<AtomicBool>,
+    pub telemetry_active: Arc<AtomicBool>,
+    pub last_profile_menu_blur: Arc<std::sync::Mutex<Option<Instant>>>,
     pub bandwidth: Arc<BandwidthController>,
 }
 
@@ -138,6 +140,8 @@ impl AppState {
             }),
             logs: Mutex::new(Vec::new()),
             cancel_probe: Arc::new(AtomicBool::new(false)),
+            telemetry_active: Arc::new(AtomicBool::new(false)),
+            last_profile_menu_blur: Arc::new(std::sync::Mutex::new(None)),
             bandwidth: bw,
         }
     }
@@ -628,6 +632,21 @@ async fn get_active_browser(state: State<'_, AppState>) -> Result<Option<String>
     Ok(state.active_embedded_profile.lock().await.clone())
 }
 
+#[tauri::command]
+async fn set_telemetry_active(active: bool, state: State<'_, AppState>) -> Result<(), String> {
+    state.telemetry_active.store(active, Ordering::Relaxed);
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileMenuSnapshot {
+    accent_color: String,
+    profiles: Vec<BrowserProfile>,
+    running_ids: Vec<String>,
+    active_id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProfileMenuActionPayload {
@@ -642,10 +661,20 @@ async fn toggle_profile_menu(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    // If the menu is currently visible OR was just auto-hidden by clicking this very button (<250ms ago),
+    // keep it closed instead of immediately re-opening it!
     if let Some(existing) = app.get_webview_window("profile-menu") {
         if existing.is_visible().unwrap_or(false) {
             let _ = existing.hide();
             return Ok(());
+        }
+    }
+    if let Ok(mut guard) = state.last_profile_menu_blur.lock() {
+        if let Some(t) = *guard {
+            if t.elapsed() < Duration::from_millis(250) {
+                *guard = None;
+                return Ok(());
+            }
         }
     }
 
@@ -656,23 +685,34 @@ async fn toggle_profile_menu(
         return Ok(());
     };
     let scale = main_win.scale_factor().unwrap_or(1.0);
-    // Recompute exact top-left of main client area (left_px = 0, top_px = 0)
     let (client_x, client_y) = window_embed::get_viewport_screen_rect(main_hwnd, 0, 0)
         .map(|(x, y, _, _)| (x, y))
         .unwrap_or((sx, sy));
 
-    let profiles_count = state.profiles.lock().await.len();
-    let logical_w = 272.0_f64;
-    let logical_h = (166.0 + (profiles_count as f64) * 46.0).min(420.0);
+    let accent_color = state.config.lock().await.accent_color.clone();
+    let profiles = state.profiles.lock().await.clone();
+    let running_ids: Vec<String> = state.running_profiles.lock().await.keys().cloned().collect();
+    let active_id = state.active_embedded_profile.lock().await.clone();
+
+    let profiles_count = profiles.len();
+    let logical_w = 278.0_f64;
+    let logical_h = (182.0 + (profiles_count as f64) * 52.0).min(440.0);
     let phys_w = (logical_w * scale).round() as u32;
     let phys_h = (logical_h * scale).round() as u32;
     let phys_x = client_x + ((anchor_right_css - logical_w).max(8.0) * scale).round() as i32;
     let phys_y = client_y + ((anchor_bottom_css + 4.0) * scale).round() as i32;
 
+    let snapshot = ProfileMenuSnapshot {
+        accent_color,
+        profiles,
+        running_ids,
+        active_id,
+    };
+
     if let Some(win) = app.get_webview_window("profile-menu") {
         let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
         let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
-        let _ = app.emit_to("profile-menu", "profile-menu-refresh", ());
+        let _ = app.emit_to("profile-menu", "profile-menu-refresh", &snapshot);
         let _ = win.show();
         let _ = win.set_focus();
     } else {
@@ -1233,24 +1273,14 @@ async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Resul
 
 fn spawn_telemetry_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let sys_shared = Arc::new(std::sync::Mutex::new(System::new_all()));
+        let sys_shared = Arc::new(std::sync::Mutex::new(System::new()));
         loop {
             tokio::time::sleep(Duration::from_millis(2500)).await;
             let Some(state) = app.try_state::<AppState>() else {
                 continue;
             };
 
-            let sys_clone = sys_shared.clone();
-            let (ram_used_gb, total_system_ram_gb, cpu_usage_percent) =
-                tokio::task::spawn_blocking(move || {
-                    let mut guard = sys_clone.lock().unwrap();
-                    gx_control::sample_camoufox_resources(&mut guard)
-                })
-                .await
-                .unwrap_or((0.0, 16.0, 0.0));
-
-            // Only prune a profile when its embedded HWND is actually gone
-            // (never prune just because the initial camoufox launcher process re-execed!)
+            // Fast (~100ns) HWND liveness prune — always active
             let mut changed = false;
             let active_count = {
                 let mut running = state.running_profiles.lock().await;
@@ -1260,9 +1290,7 @@ fn spawn_telemetry_loop(app: AppHandle) {
                         if !window_embed::is_window_alive(hwnd) {
                             finished.push(id.clone());
                         }
-                    } else if rp.launched_at.elapsed() > Duration::from_secs(20)
-                        && ram_used_gb == 0.0
-                    {
+                    } else if rp.launched_at.elapsed() > Duration::from_secs(20) {
                         finished.push(id.clone());
                     }
                 }
@@ -1277,6 +1305,20 @@ fn spawn_telemetry_loop(app: AppHandle) {
             if changed {
                 emit_running_profiles(&app, &state).await;
             }
+
+            // Only scan all Windows processes & emit telemetry when user is actively viewing GX Control!
+            if !state.telemetry_active.load(Ordering::Relaxed) {
+                continue;
+            }
+
+            let sys_clone = sys_shared.clone();
+            let (ram_used_gb, total_system_ram_gb, cpu_usage_percent) =
+                tokio::task::spawn_blocking(move || {
+                    let mut guard = sys_clone.lock().unwrap();
+                    gx_control::sample_camoufox_resources(&mut guard)
+                })
+                .await
+                .unwrap_or((0.0, 16.0, 0.0));
 
             let (upload_mbps, download_mbps) = state.bandwidth.take_throughput_mbps();
 
@@ -1385,14 +1427,43 @@ pub fn run() {
         .manage(AppState::new())
         .setup(|app| {
             camoufox::kill_stray_camoufox();
+            // Auto-clean leftover temporary update installers from %TEMP%
+            for ext in ["exe", "msi"] {
+                let leftover = std::env::temp_dir().join(format!("RocketOne_Update_Setup.{ext}"));
+                if leftover.exists() {
+                    let _ = fs::remove_file(leftover);
+                }
+            }
             let _ = setup_tray(app);
             spawn_telemetry_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());
-            // Lightweight 150ms watchdog keeping active Camoufox welded flush to RocketOne's viewport
+
+            // Pre-warm the hidden profile-menu popup 1.2s after launch so opening it is instant (<5ms)
+            let prewarm_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                if prewarm_app.get_webview_window("profile-menu").is_none() {
+                    let _ = WebviewWindowBuilder::new(
+                        &prewarm_app,
+                        "profile-menu",
+                        WebviewUrl::App("index.html?popup=profile-menu".into()),
+                    )
+                    .title("Профили RocketOne")
+                    .decorations(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .visible(false)
+                    .inner_size(278.0, 260.0)
+                    .build();
+                }
+            });
+
+            // Lightweight 250ms watchdog keeping active Camoufox welded flush to RocketOne's viewport
             let lock_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
                     let Some(state) = lock_app.try_state::<AppState>() else {
                         continue;
                     };
@@ -1421,6 +1492,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             if window.label() == "profile-menu" {
                 if let WindowEvent::Focused(false) = event {
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        if let Ok(mut guard) = state.last_profile_menu_blur.lock() {
+                            *guard = Some(Instant::now());
+                        }
+                    }
                     let _ = window.hide();
                 }
                 return;
@@ -1487,6 +1563,7 @@ pub fn run() {
             focus_embedded_profile,
             hide_all_embedded,
             get_active_browser,
+            set_telemetry_active,
             toggle_profile_menu,
             profile_menu_action,
             check_camoufox_update,

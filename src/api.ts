@@ -109,8 +109,17 @@ export const onAppDownloadProgress = (
   listen<number>("app-download-progress", (e) => cb(e.payload));
 export const DEFAULT_BROWSER_ID = "__default__";
 
+export interface ProfileMenuSnapshot {
+  accentColor: string;
+  profiles: BrowserProfile[];
+  runningIds: string[];
+  activeId: string | null;
+}
+
 export const getActiveBrowser = () =>
   invoke<string | null>("get_active_browser");
+export const setTelemetryActive = (active: boolean) =>
+  invoke<void>("set_telemetry_active", { active });
 export const toggleProfileMenu = (
   anchorRightCss: number,
   anchorBottomCss: number
@@ -133,5 +142,7 @@ export const onProfileMenuAction = (
     "profile-menu-action",
     (e) => cb(e.payload)
   );
-export const onProfileMenuRefresh = (cb: () => void): Promise<UnlistenFn> =>
-  listen<void>("profile-menu-refresh", () => cb());
+export const onProfileMenuRefresh = (
+  cb: (snap: ProfileMenuSnapshot) => void
+): Promise<UnlistenFn> =>
+  listen<ProfileMenuSnapshot>("profile-menu-refresh", (e) => cb(e.payload));

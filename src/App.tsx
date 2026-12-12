@@ -48,6 +48,7 @@ import {
   onZapretDownloadProgress,
   onZapretStatusChanged,
   regenerateProfileFingerprint,
+  setTelemetryActive,
   stopProfile,
   toggleProfileMenu,
   updateConfig,
@@ -141,7 +142,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.2.3");
+  const [appVersion, setAppVersion] = useState("0.2.4");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -160,6 +161,12 @@ export function App() {
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", config.accentColor);
   }, [config.accentColor]);
+
+  // Only enable heavy OS process scanning when user is actually viewing GX Control
+  useEffect(() => {
+    if (!isTauri()) return;
+    setTelemetryActive(tab === "gx" && activeBrowserId === null).catch(() => {});
+  }, [tab, activeBrowserId]);
 
   // Lightweight one-shot update check 4s after launch (zero polling / zero background load)
   useEffect(() => {
@@ -683,7 +690,7 @@ export function App() {
 
         <main
           className="flex-1 min-w-0 h-full overflow-hidden"
-          style={backgroundStyle()}
+          style={tab === "browser" ? { background: "#0b0c0e" } : backgroundStyle()}
         >
           {showWizard ? (
             <SetupWizard

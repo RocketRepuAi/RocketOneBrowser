@@ -36,8 +36,15 @@ export function ProfileMenuPopup() {
   useEffect(() => {
     loadData();
     let unlisten: (() => void) | undefined;
-    onProfileMenuRefresh(() => {
-      loadData();
+    onProfileMenuRefresh((snap) => {
+      if (snap && Array.isArray(snap.profiles)) {
+        document.documentElement.style.setProperty("--accent", snap.accentColor);
+        setProfiles(snap.profiles);
+        setRunningIds(snap.runningIds);
+        setActiveId(snap.activeId);
+      } else {
+        loadData();
+      }
     }).then((fn) => {
       unlisten = fn;
     });
@@ -57,7 +64,7 @@ export function ProfileMenuPopup() {
   const isDefaultCached = runningIds.includes(DEFAULT_BROWSER_ID);
 
   return (
-    <div className="h-screen w-screen bg-[#111318] text-zinc-100 border gx-accent-border rounded-xl p-2.5 flex flex-col select-none overflow-hidden shadow-2xl">
+    <div className="h-screen w-screen bg-[#111318] text-zinc-100 border border-zinc-800 rounded-xl p-2.5 flex flex-col select-none overflow-hidden outline-none">
       <div className="px-2 pt-0.5 pb-2 border-b border-zinc-800/80 flex items-center justify-between shrink-0">
         <span className="text-[11px] font-semibold text-white">
           Режим и профили

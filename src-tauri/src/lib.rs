@@ -856,12 +856,29 @@ async fn stop_profile(
         let _ = rp.child.kill();
         let _ = rp.child.wait();
     }
-    {
+    let next_active: Option<(String, Option<usize>)> = {
         let mut active = state.active_embedded_profile.lock().await;
         if active.as_deref() == Some(profile_id.as_str()) {
-            *active = None;
-            let _ = app.emit("active-browser-changed", Option::<String>::None);
+            let running = state.running_profiles.lock().await;
+            if let Some((next_id, next_rp)) = running.iter().next() {
+                let next_pair = (next_id.clone(), next_rp.hwnd);
+                *active = Some(next_id.clone());
+                Some(next_pair)
+            } else {
+                *active = None;
+                let _ = app.emit("active-browser-changed", Option::<String>::None);
+                None
+            }
+        } else {
+            None
         }
+    };
+    if let Some((next_id, next_hwnd)) = next_active {
+        if let (Some(hwnd), Some((_, x, y, w, h))) = (next_hwnd, get_main_viewport_rect(&app)) {
+            window_embed::resize_embedded(hwnd, x, y, w, h);
+            window_embed::show_embedded(hwnd);
+        }
+        let _ = app.emit("active-browser-changed", Some(next_id));
     }
     emit_running_profiles(&app, &state).await;
     push_log(&app, &state, "info", "Окно профиля остановлено").await;

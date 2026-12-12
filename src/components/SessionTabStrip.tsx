@@ -399,7 +399,7 @@ export function SessionTabStrip({
     };
   }, [onSelect]);
 
-  if (runningIds.length <= 1 && groups.length === 0) {
+  if (runningIds.length === 0) {
     return null;
   }
 

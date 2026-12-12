@@ -42,6 +42,8 @@ export const createProfile = (input: {
   networkMode: string;
   customProxy: string;
   osPreset: string;
+  timezone: string;
+  language: string;
   notes: string;
 }) => invoke<BrowserProfile>("create_profile", { input });
 export const updateProfile = (profile: BrowserProfile) =>

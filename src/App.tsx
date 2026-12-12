@@ -185,7 +185,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.4.3");
+  const [appVersion, setAppVersion] = useState("0.4.4");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -534,6 +534,8 @@ export function App() {
     networkMode: string;
     customProxy: string;
     osPreset: string;
+    timezone: string;
+    language: string;
     notes: string;
   }) => {
     await createProfile(input);

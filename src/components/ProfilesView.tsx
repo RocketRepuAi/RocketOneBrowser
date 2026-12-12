@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   AlertTriangle,
+  Clock,
   Cpu,
   Dices,
   Globe,
@@ -36,6 +37,8 @@ interface ProfilesViewProps {
     networkMode: string;
     customProxy: string;
     osPreset: string;
+    timezone: string;
+    language: string;
     notes: string;
   }) => Promise<void>;
   onUpdate: (profile: BrowserProfile) => Promise<void>;
@@ -59,6 +62,45 @@ const TAG_COLORS = [
   "#f59e0b",
   "#06b6d4",
   "#10b981",
+];
+
+const TIMEZONE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "Europe/Moscow", label: "Москва (UTC+3)" },
+  { value: "Europe/Minsk", label: "Минск (UTC+3)" },
+  { value: "Europe/Kyiv", label: "Киев (UTC+2)" },
+  { value: "Asia/Almaty", label: "Алматы (UTC+5)" },
+  { value: "Asia/Yekaterinburg", label: "Екатеринбург (UTC+5)" },
+  { value: "Asia/Novosibirsk", label: "Новосибирск (UTC+7)" },
+  { value: "Europe/London", label: "Лондон (UTC+0)" },
+  { value: "Europe/Berlin", label: "Берлин (UTC+1)" },
+  { value: "Europe/Amsterdam", label: "Амстердам (UTC+1)" },
+  { value: "Europe/Paris", label: "Париж (UTC+1)" },
+  { value: "Europe/Warsaw", label: "Варшава (UTC+1)" },
+  { value: "Europe/Istanbul", label: "Стамбул (UTC+3)" },
+  { value: "Asia/Dubai", label: "Дубай (UTC+4)" },
+  { value: "America/New_York", label: "Нью-Йорк (UTC-5)" },
+  { value: "America/Chicago", label: "Чикаго (UTC-6)" },
+  { value: "America/Los_Angeles", label: "Лос-Анджелес (UTC-8)" },
+  { value: "Asia/Bangkok", label: "Бангкок (UTC+7)" },
+  { value: "Asia/Ho_Chi_Minh", label: "Хошимин (UTC+7)" },
+  { value: "Asia/Singapore", label: "Сингапур (UTC+8)" },
+  { value: "Asia/Tokyo", label: "Токио (UTC+9)" },
+  { value: "Australia/Sydney", label: "Сидней (UTC+10)" },
+];
+
+const LANGUAGE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "ru-RU", label: "Русский (ru-RU)" },
+  { value: "en-US", label: "English US (en-US)" },
+  { value: "en-GB", label: "English UK (en-GB)" },
+  { value: "de-DE", label: "Deutsch (de-DE)" },
+  { value: "fr-FR", label: "Français (fr-FR)" },
+  { value: "es-ES", label: "Español (es-ES)" },
+  { value: "pl-PL", label: "Polski (pl-PL)" },
+  { value: "tr-TR", label: "Türkçe (tr-TR)" },
+  { value: "uk-UA", label: "Українська (uk-UA)" },
+  { value: "vi-VN", label: "Tiếng Việt (vi-VN)" },
+  { value: "zh-CN", label: "中文 (zh-CN)" },
+  { value: "ja-JP", label: "日本語 (ja-JP)" },
 ];
 
 export function ProfilesView({
@@ -93,6 +135,8 @@ export function ProfilesView({
   const [networkMode, setNetworkMode] = useState("zapretone");
   const [customProxy, setCustomProxy] = useState("");
   const [osPreset, setOsPreset] = useState("windows");
+  const [timezone, setTimezone] = useState("Europe/Moscow");
+  const [language, setLanguage] = useState("ru-RU");
   const [notes, setNotes] = useState("");
 
   const handleLaunch = async (id: string) => {
@@ -171,6 +215,8 @@ export function ProfilesView({
         networkMode,
         customProxy,
         osPreset,
+        timezone,
+        language,
         notes,
       });
       setName("");
@@ -469,6 +515,13 @@ export function ProfilesView({
                         </span>
                       </div>
                       <div className="col-span-2 flex items-center gap-1.5 truncate">
+                        <Clock className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                        <span className="truncate">
+                          {p.fingerprint.timezone || "Europe/Moscow"} •{" "}
+                          {p.fingerprint.language || "ru-RU"}
+                        </span>
+                      </div>
+                      <div className="col-span-2 flex items-center gap-1.5 truncate">
                         {p.networkMode === "zapretone" ? (
                           <Shield className="w-3.5 h-3.5 gx-accent-text shrink-0" />
                         ) : (
@@ -623,6 +676,40 @@ export function ProfilesView({
                   <option value="windows">Windows 10/11</option>
                   <option value="macos">macOS (Apple Silicon)</option>
                   <option value="linux">Linux x86_64</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Часовой пояс
+                </label>
+                <select
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                >
+                  {TIMEZONE_OPTIONS.map((tz) => (
+                    <option key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Язык</label>
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value)}
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                >
+                  {LANGUAGE_OPTIONS.map((lang) => (
+                    <option key={lang.value} value={lang.value}>
+                      {lang.label}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -855,6 +942,56 @@ export function ProfilesView({
                 placeholder="Короткое описание профиля"
                 className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
               />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Часовой пояс
+                </label>
+                <select
+                  value={editingProfile.fingerprint.timezone || "Europe/Moscow"}
+                  onChange={(e) =>
+                    setEditingProfile({
+                      ...editingProfile,
+                      fingerprint: {
+                        ...editingProfile.fingerprint,
+                        timezone: e.target.value,
+                      },
+                    })
+                  }
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                >
+                  {TIMEZONE_OPTIONS.map((tz) => (
+                    <option key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Язык</label>
+                <select
+                  value={editingProfile.fingerprint.language || "ru-RU"}
+                  onChange={(e) =>
+                    setEditingProfile({
+                      ...editingProfile,
+                      fingerprint: {
+                        ...editingProfile.fingerprint,
+                        language: e.target.value,
+                      },
+                    })
+                  }
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
+                >
+                  {LANGUAGE_OPTIONS.map((lang) => (
+                    <option key={lang.value} value={lang.value}>
+                      {lang.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="pt-2 flex justify-end gap-2">

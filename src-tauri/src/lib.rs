@@ -350,6 +350,10 @@ struct CreateProfileInput {
     network_mode: String,
     custom_proxy: String,
     os_preset: String,
+    #[serde(default)]
+    timezone: String,
+    #[serde(default)]
+    language: String,
     notes: String,
 }
 
@@ -360,6 +364,13 @@ async fn create_profile(
     state: State<'_, AppState>,
 ) -> Result<BrowserProfile, String> {
     let id = format!("prof-{:x}", rand::thread_rng().gen::<u64>());
+    let mut fp = camoufox::generate_fingerprint(&input.os_preset);
+    if !input.timezone.trim().is_empty() {
+        fp.timezone = input.timezone.trim().to_string();
+    }
+    if !input.language.trim().is_empty() {
+        fp.language = input.language.trim().to_string();
+    }
     let profile = BrowserProfile {
         id,
         name: if input.name.trim().is_empty() {
@@ -377,7 +388,7 @@ async fn create_profile(
         custom_proxy: input.custom_proxy.trim().to_string(),
         notes: input.notes.trim().to_string(),
         created_at: Local::now().format("%d.%m.%Y").to_string(),
-        fingerprint: camoufox::generate_fingerprint(&input.os_preset),
+        fingerprint: fp,
     };
 
     let mut list = state.profiles.lock().await;
@@ -389,7 +400,13 @@ async fn create_profile(
         &app,
         &state,
         "success",
-        format!("Создан профиль «{}» ({})", profile.name, profile.fingerprint.os_preset),
+        format!(
+            "Создан профиль «{}» ({}, {}, {})",
+            profile.name,
+            profile.fingerprint.os_preset,
+            profile.fingerprint.timezone,
+            profile.fingerprint.language
+        ),
     )
     .await;
     Ok(profile)
@@ -421,7 +438,16 @@ async fn regenerate_profile_fingerprint(
         .iter_mut()
         .find(|p| p.id == profile_id)
         .ok_or_else(|| "Профиль не найден".to_string())?;
-    target.fingerprint = camoufox::generate_fingerprint(&os_preset);
+    let prev_tz = target.fingerprint.timezone.clone();
+    let prev_lang = target.fingerprint.language.clone();
+    let mut next_fp = camoufox::generate_fingerprint(&os_preset);
+    if !prev_tz.is_empty() {
+        next_fp.timezone = prev_tz;
+    }
+    if !prev_lang.is_empty() {
+        next_fp.language = prev_lang;
+    }
+    target.fingerprint = next_fp;
     let updated = target.clone();
     save_profiles(&list)?;
     Ok(updated)

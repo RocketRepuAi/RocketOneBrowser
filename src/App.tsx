@@ -56,6 +56,7 @@ import {
 import { GxControlView } from "./components/GxControlView";
 import { LogsUpdatesView } from "./components/LogsUpdatesView";
 import { ProfilesView } from "./components/ProfilesView";
+import { SessionTabStrip } from "./components/SessionTabStrip";
 import { SetupWizard } from "./components/SetupWizard";
 import { ThemePanelView } from "./components/ThemePanelView";
 import { ZapretPanelView } from "./components/ZapretPanelView";
@@ -142,7 +143,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.2.4");
+  const [appVersion, setAppVersion] = useState("0.2.5");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -509,51 +510,14 @@ export function App() {
             </span>
           </button>
 
-          {/* Quick tabs for already-cached open sessions */}
-          {runningIds.length > 1 && (
-            <div className="flex items-center gap-1.5 pl-2 border-l border-zinc-800">
-              {runningIds.map((rid) => {
-                const isDef = rid === DEFAULT_BROWSER_ID;
-                const prof = isDef ? null : profiles.find((p) => p.id === rid);
-                if (!isDef && !prof) return null;
-                const isActiveTab = activeBrowserId === rid;
-                return (
-                  <div
-                    key={rid}
-                    onClick={() => handleSwitchToProfile(rid)}
-                    className={`flex items-center gap-2 px-2.5 py-1 rounded-t-lg text-xs cursor-pointer transition border ${
-                      isActiveTab
-                        ? "bg-[#15181d] text-white gx-accent-border border-b-transparent"
-                        : "bg-[#0e1014] text-zinc-400 border-zinc-800/80 hover:text-zinc-200"
-                    }`}
-                  >
-                    {isDef ? (
-                      <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
-                    ) : (
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: prof!.tagColor }}
-                      />
-                    )}
-                    <span className="max-w-[110px] truncate font-medium">
-                      {isDef ? "Без профиля" : prof!.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleStopProfile(rid);
-                      }}
-                      className="text-zinc-500 hover:text-red-400 cursor-pointer"
-                      title="Закрыть сессию"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          {/* Chrome-style draggable & groupable session tabs */}
+          <SessionTabStrip
+            runningIds={runningIds}
+            profiles={profiles}
+            activeBrowserId={activeBrowserId}
+            onSelect={handleSwitchToProfile}
+            onClose={handleStopProfile}
+          />
         </div>
 
         <div className="flex items-center gap-2 text-[11px] shrink-0">

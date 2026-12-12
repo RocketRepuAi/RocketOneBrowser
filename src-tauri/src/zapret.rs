@@ -320,8 +320,18 @@ fn service_exists() -> bool {
 
 #[cfg(target_os = "windows")]
 fn format_win_cmdline(exe: &Path, args: &[String]) -> String {
-    let mut parts = Vec::with_capacity(args.len() + 1);
+    let mut parts = Vec::with_capacity(args.len() + 2);
     parts.push(format!("\"{}\"", exe.to_string_lossy()));
+    // Flowseal v2.0.0+ (winws2.exe) requires --chdir as first arg when running as a Windows Service
+    // so it changes working directory from System32 to bin/ before loading blobs.lua & WinDivert!
+    if exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("winws2.exe"))
+        .unwrap_or(false)
+    {
+        parts.push("--chdir".to_string());
+    }
     for a in args {
         if a.contains(' ') || a.contains('\t') {
             parts.push(format!("\"{}\"", a.replace('"', "\\\"")));
@@ -359,7 +369,10 @@ fn is_service_running() -> bool {
         .args(["query", SERVICE_NAME])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("RUNNING"))
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            o.status.success() && (text.contains("RUNNING") || text.contains(": 4 "))
+        })
         .unwrap_or(false)
 }
 
@@ -434,8 +447,17 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
                         .output()
                         .map_err(|e| format!("Ошибка sc start: {e}"))?;
 
-                    if start_out.status.success() || is_service_running() {
-                        return Ok(());
+                    if start_out.status.success() {
+                        for _ in 0..10 {
+                            if is_service_running() {
+                                return Ok(());
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                        }
+                        return Err(
+                            "Служба Zapret запустилась, но процесс winws2 сразу завершился. Попробуйте другую стратегию."
+                                .to_string(),
+                        );
                     }
                     if is_access_denied(&start_out) {
                         need_elevated_setup = true;
@@ -505,8 +527,8 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
             return Err("Установка службы Zapret отменена в окне UAC".to_string());
         }
 
-        // Wait up to 2s for service to report RUNNING
-        for _ in 0..10 {
+        // Wait up to 2.5s for service to report RUNNING
+        for _ in 0..12 {
             if is_service_running() {
                 return Ok(());
             }
@@ -514,11 +536,18 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
         }
 
         if service_exists() {
-            let detail = setup_log.lines().last().unwrap_or("").trim();
-            if detail.is_empty() {
-                Err("Служба Zapret установлена, но процесс winws сразу завершился. Попробуйте другую стратегию.".to_string())
+            let err_line = setup_log
+                .lines()
+                .find(|l| {
+                    let lo = l.to_lowercase();
+                    lo.contains("failed") || lo.contains("error") || lo.contains("ошибка")
+                })
+                .map(|s| s.trim())
+                .unwrap_or("");
+            if err_line.is_empty() {
+                Err("Служба Zapret установлена, но процесс winws2 сразу завершился. Попробуйте другую стратегию.".to_string())
             } else {
-                Err(format!("Служба Zapret не запустилась: {detail}"))
+                Err(format!("Служба Zapret не запустилась: {err_line}"))
             }
         } else {
             Err("Не удалось зарегистрировать службу Zapret (проверьте права администратора)".to_string())

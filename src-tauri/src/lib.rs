@@ -109,7 +109,6 @@ pub struct AppState {
     pub profiles: Mutex<Vec<BrowserProfile>>,
     pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
     pub active_embedded_profile: Mutex<Option<String>>,
-    pub zapret_child: Mutex<Option<Child>>,
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
     pub logs: Mutex<Vec<LogEntry>>,
     pub cancel_probe: Arc<AtomicBool>,
@@ -130,7 +129,6 @@ impl AppState {
             profiles: Mutex::new(profiles),
             running_profiles: Mutex::new(HashMap::new()),
             active_embedded_profile: Mutex::new(None),
-            zapret_child: Mutex::new(None),
             zapret_status: Mutex::new(ZapretStatusSnapshot {
                 phase: ConnectionPhase::Disconnected,
                 active_strategy: None,

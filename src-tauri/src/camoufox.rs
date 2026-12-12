@@ -431,6 +431,23 @@ toolbar {{
   padding: 2px 6px !important;
 }}
 
+.tabbrowser-tab:not([pinned]) {{
+  max-width: 240px !important;
+}}
+
+.tab-close-button {{
+  border-radius: 9999px !important;
+  padding: 4px !important;
+  width: 20px !important;
+  height: 20px !important;
+  transition: background-color 120ms ease, color 120ms ease !important;
+}}
+
+.tab-close-button:hover {{
+  background-color: rgba(255, 255, 255, 0.16) !important;
+  color: #ffffff !important;
+}}
+
 .tabbrowser-tab[selected="true"] .tab-background {{
   border-top: 2px solid var(--rocket-accent) !important;
   border-left: 1px solid color-mix(in srgb, var(--rocket-accent) 45%, transparent) !important;
@@ -447,11 +464,13 @@ toolbar {{
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 2. user.js: Monolithic borderless client area (inTitlebar=0), memory saver, session restore, bookmarks bar, tab groups
+    // 2. user.js: Monolithic borderless client area (inTitlebar=0), Chrome-like tab sizing, memory saver, session restore
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("browser.tabs.inTitlebar", 0);
+user_pref("browser.tabs.tabMinWidth", 42);
+user_pref("browser.tabs.tabClipWidth", 90);
 user_pref("browser.startup.homepage", "{speeddial_url}");
 user_pref("browser.startup.page", 3);
 user_pref("browser.sessionstore.resume_from_crash", true);

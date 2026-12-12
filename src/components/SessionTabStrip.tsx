@@ -507,30 +507,32 @@ export function SessionTabStrip({
             ? { borderBottomColor: group.color, borderBottomWidth: 2 }
             : undefined
         }
-        className={`relative flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg text-xs cursor-grab active:cursor-grabbing select-none border will-change-transform ${
+        className={`relative flex-1 basis-[180px] min-w-[64px] max-w-[210px] flex items-center justify-between gap-1.5 pl-2.5 pr-1.5 py-1 rounded-t-lg text-xs cursor-grab active:cursor-grabbing select-none border will-change-transform transition-colors ${
           isActiveTab
             ? "bg-[#15181d] text-white gx-accent-border"
-            : "bg-[#0e1014] text-zinc-400 border-zinc-800/80 hover:text-zinc-200"
+            : "bg-[#0e1014] text-zinc-400 border-zinc-800/80 hover:bg-[#13161c] hover:text-zinc-200"
         } ${isDragging ? "z-30 shadow-lg ring-1 ring-[var(--accent)]" : ""}`}
       >
-        {isDef ? (
-          <Globe className="w-3 h-3 text-zinc-400 shrink-0" />
-        ) : (
-          <span
-            className="w-2 h-2 rounded-full shrink-0"
-            style={{ backgroundColor: prof!.tagColor }}
-          />
-        )}
-        <span className="max-w-[105px] truncate font-medium">
-          {isDef ? "Без профиля" : prof!.name}
-        </span>
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {isDef ? (
+            <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+          ) : (
+            <span
+              className="w-2 h-2 rounded-full shrink-0"
+              style={{ backgroundColor: prof!.tagColor }}
+            />
+          )}
+          <span className="truncate font-medium">
+            {isDef ? "Без профиля" : prof!.name}
+          </span>
+        </div>
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             onClose(rid);
           }}
-          className="text-zinc-500 hover:text-red-400 cursor-pointer"
+          className="w-4 h-4 rounded-full flex items-center justify-center text-zinc-500 hover:bg-white/15 hover:text-white transition-colors cursor-pointer shrink-0"
           title="Закрыть сессию"
         >
           <X className="w-3 h-3" />
@@ -541,7 +543,7 @@ export function SessionTabStrip({
 
   return (
     <div
-      className="flex items-center gap-1.5 pl-2 border-l border-zinc-800 h-full shrink-0"
+      className="flex items-center gap-1 pl-2 border-l border-zinc-800 h-full flex-1 min-w-0 overflow-hidden"
       onMouseDown={(e) => e.stopPropagation()}
     >
       {items.map((item) => {
@@ -555,7 +557,17 @@ export function SessionTabStrip({
         return (
           <div
             key={group.id}
-            className="flex items-center gap-1 px-1 py-0.5 rounded-lg bg-zinc-900/60 border border-zinc-800/70"
+            style={
+              group.collapsed
+                ? undefined
+                : {
+                    flex: `${members.length} 1 ${members.length * 180 + 70}px`,
+                    maxWidth: `${members.length * 210 + 96}px`,
+                  }
+            }
+            className={`flex items-center gap-1 px-1 py-0.5 rounded-lg bg-zinc-900/60 border border-zinc-800/70 min-w-0 ${
+              group.collapsed ? "shrink-0" : ""
+            }`}
           >
             {/* Chrome-style colored Group Pill */}
             <div
@@ -571,15 +583,15 @@ export function SessionTabStrip({
               onContextMenu={(e) => openGroupMenu(e, group)}
               title="Клик — свернуть/развернуть • ПКМ — меню группы"
               style={{
-                backgroundColor: `${group.color}26`,
-                borderColor: `${group.color}80`,
+                backgroundColor: `${group.color}2e`,
+                borderColor: `${group.color}88`,
               }}
-              className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold text-white border cursor-pointer select-none ${
+              className={`flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold text-white border cursor-pointer select-none shrink-0 ${
                 isGroupDrop ? "ring-1 ring-white" : ""
               }`}
             >
               <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
+                className="w-2 h-2 rounded-full shrink-0"
                 style={{ backgroundColor: group.color }}
               />
               {isEditing ? (
@@ -616,12 +628,15 @@ export function SessionTabStrip({
             const target = activeBrowserId ?? orderedIds[0];
             if (target) createGroupFor(target);
           }}
-          className="w-6 h-6 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 transition cursor-pointer shrink-0"
+          className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-500 hover:text-white hover:bg-white/15 transition-colors cursor-pointer shrink-0 ml-0.5"
           title="Создать группу для активного профиля"
         >
           <FolderPlus className="w-3.5 h-3.5" />
         </button>
       )}
+
+      {/* Remaining empty space remains draggable as native window titlebar */}
+      <div data-tauri-drag-region className="flex-1 min-w-[16px] h-full" />
     </div>
   );
 }

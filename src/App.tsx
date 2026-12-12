@@ -143,7 +143,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.2.9");
+  const [appVersion, setAppVersion] = useState("0.3.0");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -457,17 +457,22 @@ export function App() {
     ? null
     : profiles.find((p) => p.id === activeOrLastId) ?? null;
 
-  const handleSwitchToProfile = async (pid: string) => {
+  const handleSwitchToProfile = useCallback(async (pid: string) => {
     setShowWizard(false);
     setLastProfileId(pid);
     setTab("browser");
-    if (runningIds.includes(pid)) {
+    if (runningIdsRef.current.includes(pid)) {
       setActiveBrowserId(pid);
       if (isTauri()) await focusEmbeddedProfile(pid).catch(() => {});
     } else {
-      await handleLaunchProfile(pid);
+      try {
+        await launchProfile(pid);
+        setRunningIds(await getRunningProfiles());
+      } catch {
+        // logged in backend
+      }
     }
-  };
+  }, []);
 
   const handleToggleProfileMenu = () => {
     if (!isTauri()) return;
@@ -479,9 +484,16 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0b0c0e] text-zinc-100 overflow-hidden border-t-2 border-[var(--accent)]">
-      {/* Unified Chrome/Opera GX-style Top Bar (drag region isolated to empty spacer so tab drag-and-drop is 100% smooth) */}
-      <header className="h-10 bg-[#090a0c] border-b border-zinc-800/80 pl-3 pr-1 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0 flex-1 h-full overflow-x-auto">
+      {/* Unified Chrome/Opera GX-style Top Bar */}
+      <header
+        onDoubleClick={(e) => {
+          if ((e.target as HTMLElement).hasAttribute("data-tauri-drag-region")) {
+            if (isTauri()) getCurrentWindow().toggleMaximize().catch(() => {});
+          }
+        }}
+        className="h-10 bg-[#090a0c] border-b border-zinc-800/80 pl-3 pr-1 flex items-center justify-between gap-2 shrink-0"
+      >
+        <div className="flex items-center gap-2 min-w-0 flex-1 h-full overflow-hidden">
           <button
             onClick={() => {
               if (activeBrowserId) {
@@ -501,7 +513,7 @@ export function App() {
             </span>
           </button>
 
-          {/* Chrome-style draggable & groupable session tabs */}
+          {/* Chrome-style flex-adaptive, draggable & groupable session tabs */}
           <SessionTabStrip
             runningIds={runningIds}
             profiles={profiles}
@@ -510,14 +522,9 @@ export function App() {
             onClose={handleStopProfile}
           />
 
-          {/* Dedicated empty window drag & double-click-maximize region */}
-          <div
-            data-tauri-drag-region
-            onDoubleClick={() => {
-              if (isTauri()) getCurrentWindow().toggleMaximize().catch(() => {});
-            }}
-            className="flex-1 min-w-[24px] h-full"
-          />
+          {runningIds.length === 0 && (
+            <div data-tauri-drag-region className="flex-1 min-w-[24px] h-full" />
+          )}
         </div>
 
         <div className="flex items-center gap-2 text-[11px] shrink-0">

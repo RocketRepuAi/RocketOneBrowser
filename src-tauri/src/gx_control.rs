@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sysinfo::{ProcessesToUpdate, System};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,7 +117,11 @@ pub fn trim_camoufox_working_sets() {
     #[cfg(target_os = "windows")]
     {
         let mut sys = System::new();
-        sys.refresh_processes(ProcessesToUpdate::All, true);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
         for (pid, process) in sys.processes() {
             let name = process.name().to_string_lossy().to_lowercase();
             if name.contains("camoufox") || name.contains("firefox") {

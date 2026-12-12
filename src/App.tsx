@@ -140,7 +140,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.2.1");
+  const [appVersion, setAppVersion] = useState("0.2.2");
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
   const [lastProfileId, setLastProfileId] = useState<string>(DEFAULT_BROWSER_ID);

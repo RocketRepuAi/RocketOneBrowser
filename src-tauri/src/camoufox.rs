@@ -395,6 +395,14 @@ browser {{
   box-shadow: none !important;
 }}
 
+#navigator-toolbox,
+#titlebar,
+#TabsToolbar,
+.titlebar-spacer,
+toolbar {{
+  -moz-window-dragging: no-drag !important;
+}}
+
 :root {{
   --rocket-accent: {accent};
   --toolbar-bgcolor: #111316 !important;
@@ -412,7 +420,7 @@ browser {{
 }}
 
 .titlebar-buttonbox-container,
-.titlebar-spacer[type="post-tabs"],
+.titlebar-spacer,
 #fxa-toolbar-menu-button {{
   display: none !important;
 }}
@@ -439,10 +447,11 @@ browser {{
     fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
         .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
 
-    // 2. user.js: Chrome-like session restore, bookmarks bar, colored tab groups, and WebRTC/DNS protection
+    // 2. user.js: Monolithic borderless client area (inTitlebar=0), session restore, bookmarks bar, tab groups
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.tabs.inTitlebar", 0);
 user_pref("browser.startup.homepage", "{speeddial_url}");
 user_pref("browser.startup.page", 3);
 user_pref("browser.sessionstore.resume_from_crash", true);

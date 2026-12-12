@@ -1388,6 +1388,34 @@ pub fn run() {
             let _ = setup_tray(app);
             spawn_telemetry_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());
+            // Lightweight 150ms watchdog keeping active Camoufox welded flush to RocketOne's viewport
+            let lock_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let Some(state) = lock_app.try_state::<AppState>() else {
+                        continue;
+                    };
+                    let active_id = state.active_embedded_profile.lock().await.clone();
+                    let Some(pid) = active_id else {
+                        continue;
+                    };
+                    let hwnd = state
+                        .running_profiles
+                        .lock()
+                        .await
+                        .get(&pid)
+                        .and_then(|rp| rp.hwnd);
+                    let Some(hwnd) = hwnd else {
+                        continue;
+                    };
+                    if let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&lock_app) {
+                        window_embed::enforce_monolithic_lock(hwnd, parent_hwnd, x, y, w, h);
+                    } else {
+                        window_embed::hide_embedded(hwnd);
+                    }
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {

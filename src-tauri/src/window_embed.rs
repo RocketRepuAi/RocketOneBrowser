@@ -25,8 +25,6 @@ mod imp {
     };
 
     const GWLP_HWNDPARENT: i32 = -8;
-    const DWMWA_NCRENDERING_POLICY: u32 = 2;
-    const DWMNCRP_DISABLED: u32 = 1;
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWA_BORDER_COLOR: u32 = 34;
@@ -177,14 +175,7 @@ mod imp {
                 | WS_EX_TOOLWINDOW;
             SetWindowLongPtrW(child, GWL_EXSTYLE, new_ex_style as isize);
 
-            // Disable Windows 10/11 DWM non-client frame, rounded corners, and white border
-            let ncrp: u32 = DWMNCRP_DISABLED;
-            let _ = DwmSetWindowAttribute(
-                child,
-                DWMWA_NCRENDERING_POLICY,
-                (&ncrp as *const u32) as *const std::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
+            // Disable Windows 11 rounded corners and 1px DWM border (keep DWM composition active so no GDI white frame)
             let corner: u32 = DWMWCP_DONOTROUND;
             let _ = DwmSetWindowAttribute(
                 child,
@@ -212,6 +203,57 @@ mod imp {
                 height.max(200),
                 SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
             );
+        }
+    }
+
+    /// Ensures the Camoufox window stays 100% welded to RocketOne's viewport with zero border/drift.
+    /// Does zero work (no SetWindowPos) when already aligned.
+    pub fn enforce_monolithic_lock(
+        child_hwnd: usize,
+        parent_hwnd: usize,
+        screen_x: i32,
+        screen_y: i32,
+        width: i32,
+        height: i32,
+    ) {
+        if !is_window_alive(child_hwnd) || parent_hwnd == 0 {
+            return;
+        }
+        let target_w = width.max(240);
+        let target_h = height.max(200);
+        unsafe {
+            let child = child_hwnd as HWND;
+            let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
+            let bad_styles = WS_CAPTION
+                | WS_THICKFRAME
+                | WS_BORDER
+                | WS_DLGFRAME
+                | WS_SYSMENU
+                | WS_CHILD
+                | WS_MAXIMIZE
+                | WS_MINIMIZE;
+            let style_drifted = (style & bad_styles) != 0 || (style & WS_POPUP) == 0;
+
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let rect_drifted = if GetWindowRect(child, &mut rect) != 0 {
+                rect.left != screen_x
+                    || rect.top != screen_y
+                    || (rect.right - rect.left) != target_w
+                    || (rect.bottom - rect.top) != target_h
+            } else {
+                true
+            };
+
+            if style_drifted {
+                embed_window(child_hwnd, parent_hwnd, screen_x, screen_y, target_w, target_h);
+            } else if rect_drifted {
+                resize_embedded(child_hwnd, screen_x, screen_y, target_w, target_h);
+            }
         }
     }
 
@@ -284,6 +326,7 @@ mod imp {
         false
     }
     pub fn embed_window(_c: usize, _p: usize, _x: i32, _y: i32, _w: i32, _h: i32) {}
+    pub fn enforce_monolithic_lock(_c: usize, _p: usize, _x: i32, _y: i32, _w: i32, _h: i32) {}
     pub fn resize_embedded(_c: usize, _x: i32, _y: i32, _w: i32, _h: i32) {}
     pub fn show_embedded(_c: usize) {}
     pub fn hide_embedded(_c: usize) {}

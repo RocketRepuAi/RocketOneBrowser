@@ -84,6 +84,7 @@ pub async fn start_profile_proxy(
                 _ = &mut rx => break,
                 accepted = listener.accept() => {
                     if let Ok((stream, _)) = accepted {
+                        let _ = stream.set_nodelay(true);
                         let m = mode.clone();
                         let b = bw.clone();
                         tokio::spawn(async move {

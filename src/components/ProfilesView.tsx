@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Clock,
@@ -64,44 +64,221 @@ const TAG_COLORS = [
   "#10b981",
 ];
 
-const TIMEZONE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "Europe/Moscow", label: "Москва (UTC+3)" },
-  { value: "Europe/Minsk", label: "Минск (UTC+3)" },
-  { value: "Europe/Kyiv", label: "Киев (UTC+2)" },
-  { value: "Asia/Almaty", label: "Алматы (UTC+5)" },
-  { value: "Asia/Yekaterinburg", label: "Екатеринбург (UTC+5)" },
-  { value: "Asia/Novosibirsk", label: "Новосибирск (UTC+7)" },
-  { value: "Europe/London", label: "Лондон (UTC+0)" },
-  { value: "Europe/Berlin", label: "Берлин (UTC+1)" },
-  { value: "Europe/Amsterdam", label: "Амстердам (UTC+1)" },
-  { value: "Europe/Paris", label: "Париж (UTC+1)" },
-  { value: "Europe/Warsaw", label: "Варшава (UTC+1)" },
-  { value: "Europe/Istanbul", label: "Стамбул (UTC+3)" },
-  { value: "Asia/Dubai", label: "Дубай (UTC+4)" },
-  { value: "America/New_York", label: "Нью-Йорк (UTC-5)" },
-  { value: "America/Chicago", label: "Чикаго (UTC-6)" },
-  { value: "America/Los_Angeles", label: "Лос-Анджелес (UTC-8)" },
-  { value: "Asia/Bangkok", label: "Бангкок (UTC+7)" },
-  { value: "Asia/Ho_Chi_Minh", label: "Хошимин (UTC+7)" },
-  { value: "Asia/Singapore", label: "Сингапур (UTC+8)" },
-  { value: "Asia/Tokyo", label: "Токио (UTC+9)" },
-  { value: "Australia/Sydney", label: "Сидней (UTC+10)" },
-];
+interface ComboOption {
+  value: string;
+  label: string;
+  search: string;
+}
 
-const LANGUAGE_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: "ru-RU", label: "Русский (ru-RU)" },
-  { value: "en-US", label: "English US (en-US)" },
-  { value: "en-GB", label: "English UK (en-GB)" },
-  { value: "de-DE", label: "Deutsch (de-DE)" },
-  { value: "fr-FR", label: "Français (fr-FR)" },
-  { value: "es-ES", label: "Español (es-ES)" },
-  { value: "pl-PL", label: "Polski (pl-PL)" },
-  { value: "tr-TR", label: "Türkçe (tr-TR)" },
-  { value: "uk-UA", label: "Українська (uk-UA)" },
-  { value: "vi-VN", label: "Tiếng Việt (vi-VN)" },
-  { value: "zh-CN", label: "中文 (zh-CN)" },
-  { value: "ja-JP", label: "日本語 (ja-JP)" },
-];
+function buildAllTimezones(): ComboOption[] {
+  let zones: string[] = [];
+  try {
+    const fn = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] })
+      .supportedValuesOf;
+    if (typeof fn === "function") {
+      zones = fn("timeZone");
+    }
+  } catch {}
+  if (zones.length === 0) {
+    zones = [
+      "Pacific/Honolulu",
+      "America/Anchorage",
+      "America/Los_Angeles",
+      "America/Denver",
+      "America/Chicago",
+      "America/New_York",
+      "America/Halifax",
+      "America/Sao_Paulo",
+      "Atlantic/South_Georgia",
+      "Atlantic/Azores",
+      "Europe/London",
+      "Europe/Berlin",
+      "Europe/Kyiv",
+      "Europe/Moscow",
+      "Asia/Dubai",
+      "Asia/Almaty",
+      "Asia/Bangkok",
+      "Asia/Singapore",
+      "Asia/Tokyo",
+      "Australia/Sydney",
+      "Pacific/Auckland",
+    ];
+  }
+  const now = new Date();
+  const list: Array<ComboOption & { offsetMin: number }> = [];
+  for (const tz of zones) {
+    let utcLabel = "UTC+0";
+    let offsetMin = 0;
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        timeZoneName: "shortOffset",
+      }).formatToParts(now);
+      const raw =
+        parts.find((p) => p.type === "timeZoneName")?.value ?? "GMT";
+      const m = raw.match(/GMT([+-])(\d+)(?::(\d+))?/);
+      if (m) {
+        const sign = m[1] === "-" ? -1 : 1;
+        const hrs = parseInt(m[2], 10);
+        const mins = m[3] ? parseInt(m[3], 10) : 0;
+        offsetMin = sign * (hrs * 60 + mins);
+        utcLabel =
+          mins > 0
+            ? `UTC${m[1]}${hrs}:${String(mins).padStart(2, "0")}`
+            : `UTC${m[1]}${hrs}`;
+      }
+    } catch {}
+    const label = `${tz} (${utcLabel})`;
+    list.push({
+      value: tz,
+      label,
+      search: `${tz} ${utcLabel} ${utcLabel.replace("UTC", "")}`.toLowerCase(),
+      offsetMin,
+    });
+  }
+  list.sort((a, b) => a.offsetMin - b.offsetMin || a.value.localeCompare(b.value));
+  return list;
+}
+
+const LANGUAGE_OPTIONS: ComboOption[] = [
+  ["ru-RU", "Русский (Россия)"],
+  ["en-US", "English (United States)"],
+  ["en-GB", "English (United Kingdom)"],
+  ["en-CA", "English (Canada)"],
+  ["en-AU", "English (Australia)"],
+  ["de-DE", "Deutsch (Deutschland)"],
+  ["de-AT", "Deutsch (Österreich)"],
+  ["de-CH", "Deutsch (Schweiz)"],
+  ["fr-FR", "Français (France)"],
+  ["fr-CA", "Français (Canada)"],
+  ["es-ES", "Español (España)"],
+  ["es-MX", "Español (México)"],
+  ["es-AR", "Español (Argentina)"],
+  ["pt-BR", "Português (Brasil)"],
+  ["pt-PT", "Português (Portugal)"],
+  ["it-IT", "Italiano (Italia)"],
+  ["nl-NL", "Nederlands (Nederland)"],
+  ["pl-PL", "Polski (Polska)"],
+  ["cs-CZ", "Čeština (Česko)"],
+  ["sk-SK", "Slovenčina (Slovensko)"],
+  ["hu-HU", "Magyar (Magyarország)"],
+  ["ro-RO", "Română (România)"],
+  ["bg-BG", "Български (България)"],
+  ["el-GR", "Ελληνικά (Ελλάδα)"],
+  ["tr-TR", "Türkçe (Türkiye)"],
+  ["uk-UA", "Українська (Україна)"],
+  ["be-BY", "Беларуская (Беларусь)"],
+  ["kk-KZ", "Қазақша (Қазақстан)"],
+  ["uz-UZ", "Oʻzbek (Oʻzbekiston)"],
+  ["ka-GE", "ქართული (საქართველო)"],
+  ["hy-AM", "Հայերեն (Հայաստան)"],
+  ["az-AZ", "Azərbaycan (Azərbaycan)"],
+  ["he-IL", "עברית (ישראל)"],
+  ["ar-AE", "العربية (الإمارات)"],
+  ["ar-SA", "العربية (السعودية)"],
+  ["hi-IN", "हिन्दी (भारत)"],
+  ["th-TH", "ไทย (ประเทศไทย)"],
+  ["vi-VN", "Tiếng Việt (Việt Nam)"],
+  ["id-ID", "Bahasa Indonesia"],
+  ["ms-MY", "Bahasa Melayu"],
+  ["zh-CN", "中文 (简体, 中国)"],
+  ["zh-TW", "中文 (繁體, 台灣)"],
+  ["zh-HK", "中文 (香港)"],
+  ["ja-JP", "日本語 (日本)"],
+  ["ko-KR", "한국어 (대한민국)"],
+  ["sv-SE", "Svenska (Sverige)"],
+  ["nb-NO", "Norsk (Norge)"],
+  ["da-DK", "Dansk (Danmark)"],
+  ["fi-FI", "Suomi (Suomi)"],
+  ["et-EE", "Eesti (Eesti)"],
+  ["lv-LV", "Latviešu (Latvija)"],
+  ["lt-LT", "Lietuvių (Lietuva)"],
+  ["sr-RS", "Српски (Србија)"],
+  ["hr-HR", "Hrvatski (Hrvatska)"],
+  ["sl-SI", "Slovenščina (Slovenija)"],
+].map(([value, name]) => ({
+  value,
+  label: `${value} — ${name}`,
+  search: `${value} ${name}`.toLowerCase(),
+}));
+
+function SearchableCombobox({
+  label,
+  value,
+  onChange,
+  options,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  onChange: (val: string) => void;
+  options: ComboOption[];
+  placeholder: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  const filtered = useMemo(() => {
+    const q = (open ? query : "").trim().toLowerCase();
+    if (!q) return options.slice(0, 60);
+    return options.filter((o) => o.search.includes(q)).slice(0, 60);
+  }, [options, query, open]);
+
+  return (
+    <div className="relative">
+      <label className="block text-xs text-zinc-400 mb-1">{label}</label>
+      <input
+        type="text"
+        value={open ? query : value}
+        onFocus={() => {
+          setQuery(value);
+          setOpen(true);
+        }}
+        onBlur={() => {
+          setTimeout(() => setOpen(false), 140);
+        }}
+        onChange={(e) => {
+          const next = e.target.value;
+          setQuery(next);
+          onChange(next);
+          if (!open) setOpen(true);
+        }}
+        placeholder={placeholder}
+        className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
+      />
+      {open && (
+        <div className="absolute left-0 right-0 top-full mt-1 max-h-52 overflow-y-auto rounded-xl bg-[#111419] border border-zinc-700 shadow-2xl z-50 py-1">
+          {filtered.length === 0 ? (
+            <div className="px-3 py-2 text-[11px] text-zinc-400">
+              Будет сохранено ваше значение:{" "}
+              <span className="text-white font-mono">{query || "—"}</span>
+            </div>
+          ) : (
+            filtered.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onChange(opt.value);
+                  setQuery(opt.value);
+                  setOpen(false);
+                }}
+                className={`w-full text-left px-3 py-1.5 text-[11px] truncate transition cursor-pointer ${
+                  opt.value === value
+                    ? "gx-accent-soft gx-accent-text font-semibold"
+                    : "text-zinc-200 hover:bg-zinc-800"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ProfilesView({
   profiles,
@@ -120,6 +297,7 @@ export function ProfilesView({
   onOpenWizard,
 }: ProfilesViewProps) {
   const [subTab, setSubTab] = useState<"active" | "history">("active");
+  const timezoneOptions = useMemo(() => buildAllTimezones(), []);
   const [showCreate, setShowCreate] = useState(false);
   const [editingProfile, setEditingProfile] = useState<BrowserProfile | null>(
     null
@@ -681,33 +859,20 @@ export function ProfilesView({
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">
-                  Часовой пояс (список или свой)
-                </label>
-                <input
-                  type="text"
-                  list="rocketone-tz-list"
-                  value={timezone}
-                  onChange={(e) => setTimezone(e.target.value)}
-                  placeholder="Europe/Moscow, Asia/Seoul..."
-                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">
-                  Язык (список или свой)
-                </label>
-                <input
-                  type="text"
-                  list="rocketone-lang-list"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  placeholder="ru-RU, en-US, ko-KR..."
-                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
-                />
-              </div>
+              <SearchableCombobox
+                label="Часовой пояс (поиск по UTC / городу)"
+                value={timezone}
+                onChange={setTimezone}
+                options={timezoneOptions}
+                placeholder="Например: -1, +3, Tokyo..."
+              />
+              <SearchableCombobox
+                label="Язык (поиск или свой код)"
+                value={language}
+                onChange={setLanguage}
+                options={LANGUAGE_OPTIONS}
+                placeholder="ru-RU, en-US, ko-KR..."
+              />
             </div>
 
             <div>
@@ -941,49 +1106,36 @@ export function ProfilesView({
             </div>
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">
-                  Часовой пояс (список или свой)
-                </label>
-                <input
-                  type="text"
-                  list="rocketone-tz-list"
-                  value={editingProfile.fingerprint.timezone || ""}
-                  onChange={(e) =>
-                    setEditingProfile({
-                      ...editingProfile,
-                      fingerprint: {
-                        ...editingProfile.fingerprint,
-                        timezone: e.target.value,
-                      },
-                    })
-                  }
-                  placeholder="Europe/Moscow, Asia/Seoul..."
-                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">
-                  Язык (список или свой)
-                </label>
-                <input
-                  type="text"
-                  list="rocketone-lang-list"
-                  value={editingProfile.fingerprint.language || ""}
-                  onChange={(e) =>
-                    setEditingProfile({
-                      ...editingProfile,
-                      fingerprint: {
-                        ...editingProfile.fingerprint,
-                        language: e.target.value,
-                      },
-                    })
-                  }
-                  placeholder="ru-RU, en-US, ko-KR..."
-                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
-                />
-              </div>
+              <SearchableCombobox
+                label="Часовой пояс (поиск по UTC / городу)"
+                value={editingProfile.fingerprint.timezone || ""}
+                onChange={(val) =>
+                  setEditingProfile({
+                    ...editingProfile,
+                    fingerprint: {
+                      ...editingProfile.fingerprint,
+                      timezone: val,
+                    },
+                  })
+                }
+                options={timezoneOptions}
+                placeholder="Например: -1, +3, Tokyo..."
+              />
+              <SearchableCombobox
+                label="Язык (поиск или свой код)"
+                value={editingProfile.fingerprint.language || ""}
+                onChange={(val) =>
+                  setEditingProfile({
+                    ...editingProfile,
+                    fingerprint: {
+                      ...editingProfile.fingerprint,
+                      language: val,
+                    },
+                  })
+                }
+                options={LANGUAGE_OPTIONS}
+                placeholder="ru-RU, en-US, ko-KR..."
+              />
             </div>
 
             <div className="pt-2 flex justify-end gap-2">
@@ -1004,21 +1156,6 @@ export function ProfilesView({
           </form>
         </div>
       )}
-
-      <datalist id="rocketone-tz-list">
-        {TIMEZONE_OPTIONS.map((tz) => (
-          <option key={tz.value} value={tz.value}>
-            {tz.label}
-          </option>
-        ))}
-      </datalist>
-      <datalist id="rocketone-lang-list">
-        {LANGUAGE_OPTIONS.map((lang) => (
-          <option key={lang.value} value={lang.value}>
-            {lang.label}
-          </option>
-        ))}
-      </datalist>
     </div>
   );
 }

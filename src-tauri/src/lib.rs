@@ -2174,9 +2174,13 @@ pub fn run() {
                 let _ = main_win.set_focus();
             }
 
-            // Offload temp installer cleanup & stray process cleanup off the UI thread
-            tauri::async_runtime::spawn_blocking(|| {
+            // Only kill stray camoufox if an orphaned Mozilla window is actually present (0ms on clean start,
+            // and never races with the newly launched profile!)
+            if !window_embed::snapshot_mozilla_windows().is_empty() {
                 camoufox::kill_stray_camoufox();
+            }
+            // Offload temp installer cleanup off the UI thread
+            tauri::async_runtime::spawn_blocking(|| {
                 for ext in ["exe", "msi"] {
                     let leftover =
                         std::env::temp_dir().join(format!("RocketOne_Update_Setup.{ext}"));

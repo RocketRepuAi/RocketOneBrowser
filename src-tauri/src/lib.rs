@@ -322,23 +322,14 @@ async fn update_config(
 async fn get_environment_status(state: State<'_, AppState>) -> Result<EnvironmentStatus, String> {
     let cfg = state.config.lock().await.clone();
 
-    // Use cached WarpStatus (valid for 10s) and fetch off-thread via spawn_blocking so UI never stalls
-    let cached = {
-        let guard = state.cached_warp_status.lock().await;
-        guard
-            .as_ref()
-            .filter(|(ts, _)| ts.elapsed() < Duration::from_secs(10))
-            .map(|(_, st)| st.clone())
-    };
-    let warp_status = if let Some(st) = cached {
-        st
-    } else {
-        let fresh = tokio::task::spawn_blocking(cloudflare::get_status)
-            .await
-            .unwrap_or(WarpStatus::Disconnected);
-        *state.cached_warp_status.lock().await = Some((Instant::now(), fresh.clone()));
-        fresh
-    };
+    // NEVER block UI startup on warp-cli.exe! Return cached status immediately (0ms).
+    let warp_status = state
+        .cached_warp_status
+        .lock()
+        .await
+        .as_ref()
+        .map(|(_, st)| st.clone())
+        .unwrap_or(WarpStatus::Disconnected);
 
     Ok(EnvironmentStatus {
         camoufox_installed: camoufox::is_camoufox_installed(),
@@ -703,15 +694,16 @@ async fn launch_profile(
     )
     .await;
 
-    // Background task: detect the new Camoufox window and embed it inside RocketOne (fast 15ms poll initially)
+    // Background task: detect the new Camoufox window and embed it inside RocketOne
     let app_for_embed = app.clone();
     let pid_str = profile_id.clone();
     tauri::async_runtime::spawn(async move {
         let mut embedded = false;
-        for attempt in 0..450 {
-            let sleep_ms = if attempt < 240 { 15 } else { 50 };
-            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+        for _ in 0..350 {
+            tokio::time::sleep(Duration::from_millis(40)).await;
             if let Some(new_hwnd) = window_embed::find_new_mozilla_window(&before_hwnds) {
+                // Give Gecko 80ms to finish its initial ShowWindow before stripping WS_CAPTION / WS_EX_APPWINDOW
+                tokio::time::sleep(Duration::from_millis(80)).await;
                 let Some(st) = app_for_embed.try_state::<AppState>() else {
                     break;
                 };
@@ -733,16 +725,16 @@ async fn launch_profile(
                 let _ = app_for_embed.emit("active-browser-changed", Some(pid_str.clone()));
                 embedded = true;
 
-                // Camoufox may re-apply its persisted xulstore.json window size ~200-600ms after first paint;
-                // snap it back to RocketOne's exact full viewport so maximized mode always fills 100%.
-                for delay_ms in [250u64, 750u64] {
+                // Camoufox may re-apply its persisted xulstore.json size or WS_CAPTION ~200-600ms after first paint;
+                // enforce monolithic style & exact viewport rect so titlebar/taskbar icon never reappear!
+                for delay_ms in [200u64, 600u64] {
                     tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     if let Some(st2) = app_for_embed.try_state::<AppState>() {
                         let is_still_active =
                             st2.active_embedded_profile.lock().await.as_deref() == Some(pid_str.as_str());
                         if is_still_active {
-                            if let Some((_, rx, ry, rw, rh)) = get_main_viewport_rect(&app_for_embed) {
-                                window_embed::resize_embedded(new_hwnd, rx, ry, rw, rh);
+                            if let Some((ph, rx, ry, rw, rh)) = get_main_viewport_rect(&app_for_embed) {
+                                window_embed::enforce_monolithic_lock(new_hwnd, ph, rx, ry, rw, rh);
                             }
                         }
                     }
@@ -2184,6 +2176,7 @@ pub fn run() {
 
             // Offload temp installer cleanup & stray process cleanup off the UI thread
             tauri::async_runtime::spawn_blocking(|| {
+                camoufox::kill_stray_camoufox();
                 for ext in ["exe", "msi"] {
                     let leftover =
                         std::env::temp_dir().join(format!("RocketOne_Update_Setup.{ext}"));

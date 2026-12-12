@@ -148,7 +148,9 @@ mod imp {
         unsafe {
             let child = child_hwnd as HWND;
 
-            ShowWindowAsync(child, SW_RESTORE);
+            // Briefly hide before changing GWL_EXSTYLE -> WS_EX_TOOLWINDOW so Windows Shell
+            // immediately removes any Camoufox taskbar button and redraws the borderless frame cleanly.
+            ShowWindowAsync(child, SW_HIDE);
 
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let new_style = (style
@@ -224,6 +226,7 @@ mod imp {
         unsafe {
             let child = child_hwnd as HWND;
             let style = GetWindowLongPtrW(child, GWL_STYLE) as u32;
+            let ex_style = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
             let bad_styles = WS_CAPTION
                 | WS_THICKFRAME
                 | WS_BORDER
@@ -232,7 +235,10 @@ mod imp {
                 | WS_CHILD
                 | WS_MAXIMIZE
                 | WS_MINIMIZE;
-            let style_drifted = (style & bad_styles) != 0 || (style & WS_POPUP) == 0;
+            let style_drifted = (style & bad_styles) != 0
+                || (style & WS_POPUP) == 0
+                || (ex_style & WS_EX_APPWINDOW) != 0
+                || (ex_style & WS_EX_TOOLWINDOW) == 0;
 
             let mut rect = RECT {
                 left: 0,

@@ -53,6 +53,17 @@ pub fn find_warp_cli() -> Option<PathBuf> {
 }
 
 pub fn is_cloudflare_installed() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let candidates = [
+            r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-cli.exe",
+            r"C:\Program Files\Cloudflare\Cloudflare One\warp-cli.exe",
+            r"C:\Program Files (x86)\Cloudflare\Cloudflare WARP\warp-cli.exe",
+        ];
+        if candidates.iter().any(|p| PathBuf::from(p).exists()) {
+            return true;
+        }
+    }
     find_warp_cli().is_some()
 }
 

@@ -44,6 +44,7 @@ import {
   launchProfile,
   onActiveBrowserChanged,
   onAppDownloadProgress,
+  onAutomationHotkey,
   onAutomationProgress,
   onAutomationRecordedStep,
   onCamoufoxProgress,
@@ -184,7 +185,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.4.1");
+  const [appVersion, setAppVersion] = useState("0.4.2");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -202,6 +203,8 @@ export function App() {
   activeBrowserIdRef.current = activeBrowserId;
   const recordingScenarioIdRef = useRef<string | null>(null);
   recordingScenarioIdRef.current = recordingScenarioId;
+  const automationRunningRef = useRef(false);
+  automationRunningRef.current = Boolean(automationProgress?.running);
   const automationsRef = useRef<AutomationScenario[]>([]);
   automationsRef.current = automations;
   const lastUsedAtRef = useRef<Map<string, number>>(new Map());
@@ -664,6 +667,48 @@ export function App() {
     await hideAllEmbedded().catch(() => {});
   }, []);
 
+  // Global F8 hotkey (unused in Windows & Firefox/Camoufox, never conflicts with typing):
+  // - If a scenario is running -> Stop scenario
+  // - If recording -> Stop recording and jump to Automation Studio
+  // - Otherwise -> Start recording into the first scenario on the active profile
+  const handleF8Hotkey = useCallback(() => {
+    if (!isTauri()) return;
+    if (automationRunningRef.current) {
+      cancelAutomation().catch(() => {});
+      return;
+    }
+    if (recordingScenarioIdRef.current) {
+      handleStopRecording().catch(() => {});
+      return;
+    }
+    const targetScenario = automationsRef.current[0];
+    if (targetScenario) {
+      handleStartRecording(targetScenario).catch(() => {});
+    }
+  }, [handleStartRecording, handleStopRecording]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F8" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        handleF8Hotkey();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    let unlisten: (() => void) | undefined;
+    if (isTauri()) {
+      onAutomationHotkey(() => handleF8Hotkey())
+        .then((u) => {
+          unlisten = u;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (unlisten) unlisten();
+    };
+  }, [handleF8Hotkey]);
+
   const handleToggleProfileMenu = () => {
     if (!isTauri()) return;
     const rect = profileBtnRef.current?.getBoundingClientRect();
@@ -734,10 +779,10 @@ export function App() {
               type="button"
               onClick={handleStopRecording}
               className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-red-600 hover:bg-red-500 text-white flex items-center gap-1.5 transition cursor-pointer shadow-lg shadow-red-900/40"
-              title="Остановить запись действий и вернуться к сценарию"
+              title="Остановить запись действий и вернуться к сценарию (горячая клавиша F8)"
             >
               <Circle className="w-2.5 h-2.5 fill-current animate-pulse" />
-              Запись ({recordedCount}) · Стоп
+              Запись · {recordedCount} ш. · Стоп (F8)
             </button>
           )}
 

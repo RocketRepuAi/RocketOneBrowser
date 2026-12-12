@@ -985,6 +985,17 @@ function startRocketOneAutomationAgent(win) {{
     }} catch (e) {{}}
   }}
 
+  win.addEventListener("keydown", (ev) => {{
+    if (ev.key === "F8" && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {{
+      ev.preventDefault();
+      ev.stopPropagation();
+      win.fetch(baseUrl + "/api/automation/hotkey", {{
+        method: "POST",
+        headers: {{ "X-RocketOne-Token": apiToken }}
+      }}).catch(() => {{}});
+    }}
+  }}, true);
+
   win.setInterval(async () => {{
     if (busy || win.closed) return;
     busy = true;

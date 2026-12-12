@@ -639,7 +639,7 @@ export function AutomationView({
                         ? "bg-red-600 text-white hover:bg-red-500"
                         : "bg-red-500/15 text-red-300 border border-red-500/35 hover:bg-red-500/25"
                     }`}
-                    title="Записать ваши клики, ввод текста, переходы и прокрутку прямо со страницы браузера"
+                    title="Записать ваши клики, ввод текста, переходы и прокрутку прямо со страницы браузера (горячая клавиша F8)"
                   >
                     <Circle
                       className={`w-3 h-3 fill-current ${
@@ -647,8 +647,8 @@ export function AutomationView({
                       }`}
                     />
                     {isThisRecording
-                      ? `Стоп записи (${recordedCount})`
-                      : "Записать"}
+                      ? `Стоп записи · ${recordedCount} ш. (F8)`
+                      : "Записать (F8)"}
                   </button>
 
                   {isThisRunning ? (
@@ -658,7 +658,7 @@ export function AutomationView({
                       className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-red-600 hover:bg-red-500 text-white flex items-center gap-1.5 transition cursor-pointer"
                     >
                       <Square className="w-3.5 h-3.5 fill-current" />
-                      Стоп
+                      Стоп (F8)
                     </button>
                   ) : (
                     <button

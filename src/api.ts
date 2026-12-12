@@ -233,6 +233,10 @@ export const onAutomationRecordedStep = (
   cb: (step: AutomationStep) => void
 ): Promise<UnlistenFn> =>
   listen<AutomationStep>("automation-recorded-step", (e) => cb(e.payload));
+export const onAutomationHotkey = (
+  cb: (key: string) => void
+): Promise<UnlistenFn> =>
+  listen<string>("automation-hotkey", (e) => cb(e.payload));
 
 // Native Rust window controls (always reliable in windowed & maximized modes)
 export const windowMinimize = () => invoke<void>("window_minimize");

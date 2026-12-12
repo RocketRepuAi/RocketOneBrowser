@@ -449,6 +449,9 @@ async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String
             } else {
                 write_response(&mut stream, "400 Bad Request", "text/plain", "bad step").await;
             }
+        } else if method == "POST" && path == "/api/automation/hotkey" {
+            let _ = app.emit("automation-hotkey", "f8");
+            write_response(&mut stream, "200 OK", "application/json", r#"{"ok":true}"#).await;
         } else if method == "GET" && path == "/api/state" {
             let cfg = state.config.lock().await.clone();
             let body = serde_json::json!({

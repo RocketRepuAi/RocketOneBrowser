@@ -16,9 +16,9 @@ mod imp {
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetClientRect, GetWindowLongPtrW, GetWindowRect, IsIconic,
-        IsWindow, IsWindowVisible, PostMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
-        GWL_EXSTYLE, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-        SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOW, WM_CLOSE, WS_BORDER,
+        IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetWindowLongPtrW, SetWindowPos,
+        ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_CLOSE, WS_BORDER,
         WS_CAPTION, WS_CHILD, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
         WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZE,
         WS_MINIMIZE, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
@@ -130,6 +130,13 @@ mod imp {
             return false;
         }
         unsafe { IsWindow(hwnd as HWND) != 0 }
+    }
+
+    pub fn is_window_maximized(hwnd: usize) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        unsafe { IsZoomed(hwnd as HWND) != 0 }
     }
 
     /// Converts Camoufox window into a borderless owned overlay (`GWLP_HWNDPARENT`, NOT `SetParent`)
@@ -330,6 +337,9 @@ mod imp {
         None
     }
     pub fn is_window_alive(_hwnd: usize) -> bool {
+        false
+    }
+    pub fn is_window_maximized(_hwnd: usize) -> bool {
         false
     }
     pub fn embed_window(_c: usize, _p: usize, _x: i32, _y: i32, _w: i32, _h: i32) {}

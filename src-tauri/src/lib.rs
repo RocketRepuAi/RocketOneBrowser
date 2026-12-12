@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sysinfo::System;
@@ -123,6 +123,10 @@ pub struct AppState {
     pub cancel_probe: Arc<AtomicBool>,
     pub telemetry_active: Arc<AtomicBool>,
     pub warp_socks_active: Arc<AtomicBool>,
+    pub started_in_background: AtomicBool,
+    pub boot_launch_started: AtomicBool,
+    pub cached_parent_hwnd: AtomicUsize,
+    pub cached_scale_milli: AtomicU32,
     pub last_profile_menu_blur: Arc<std::sync::Mutex<Option<Instant>>>,
     pub last_geom_save: Arc<std::sync::Mutex<Option<Instant>>>,
     pub bandwidth: Arc<BandwidthController>,
@@ -157,6 +161,10 @@ impl AppState {
             cancel_probe: Arc::new(AtomicBool::new(false)),
             telemetry_active: Arc::new(AtomicBool::new(false)),
             warp_socks_active: Arc::new(AtomicBool::new(false)),
+            started_in_background: AtomicBool::new(false),
+            boot_launch_started: AtomicBool::new(false),
+            cached_parent_hwnd: AtomicUsize::new(0),
+            cached_scale_milli: AtomicU32::new(1000),
             last_profile_menu_blur: Arc::new(std::sync::Mutex::new(None)),
             last_geom_save: Arc::new(std::sync::Mutex::new(None)),
             bandwidth: bw,
@@ -221,9 +229,29 @@ async fn stop_all_profiles_internal(state: &AppState) {
 }
 
 fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)> {
-    let window = app.get_webview_window("main")?;
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let is_maximized = window.is_maximized().unwrap_or(false);
+    let (parent_hwnd, scale) = if let Some(state) = app.try_state::<AppState>() {
+        let cached_h = state.cached_parent_hwnd.load(Ordering::Relaxed);
+        let cached_s = state.cached_scale_milli.load(Ordering::Relaxed);
+        if cached_h != 0 && cached_s > 0 {
+            (cached_h, (cached_s as f64) / 1000.0)
+        } else {
+            let window = app.get_webview_window("main")?;
+            let s = window.scale_factor().unwrap_or(1.0);
+            #[cfg(target_os = "windows")]
+            let h = window.hwnd().ok()?.0 as usize;
+            #[cfg(not(target_os = "windows"))]
+            let h = 0usize;
+            state.cached_parent_hwnd.store(h, Ordering::Relaxed);
+            state
+                .cached_scale_milli
+                .store((s * 1000.0).round() as u32, Ordering::Relaxed);
+            (h, s)
+        }
+    } else {
+        return None;
+    };
+
+    let is_maximized = window_embed::is_window_maximized(parent_hwnd);
     // Left Opera GX icon rail is 56px, top bar is 40px
     let left_px = (56.0 * scale).round() as i32;
     let top_px = (40.0 * scale).round() as i32;
@@ -233,11 +261,6 @@ fn get_main_viewport_rect(app: &AppHandle) -> Option<(usize, i32, i32, i32, i32)
     } else {
         (5.0 * scale).round() as i32
     };
-
-    #[cfg(target_os = "windows")]
-    let parent_hwnd = window.hwnd().ok()?.0 as usize;
-    #[cfg(not(target_os = "windows"))]
-    let parent_hwnd = 0usize;
 
     let (sx, sy, w, h) = window_embed::get_viewport_screen_rect(parent_hwnd, left_px, top_px)?;
     Some((
@@ -1672,6 +1695,14 @@ fn window_start_dragging(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_startup_flags(state: State<'_, AppState>) -> (bool, bool) {
+    (
+        state.started_in_background.load(Ordering::Relaxed),
+        state.boot_launch_started.load(Ordering::Relaxed),
+    )
+}
+
+#[tauri::command]
 async fn get_automations(state: State<'_, AppState>) -> Result<Vec<AutomationScenario>, String> {
     Ok(state.automations.lock().await.clone())
 }
@@ -2096,6 +2127,35 @@ fn sync_active_overlay(app: AppHandle) {
     });
 }
 
+fn wake_and_launch_if_needed(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    sync_active_overlay(app.clone());
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let was_bg = state.started_in_background.swap(false, Ordering::SeqCst);
+        let has_running = !state.running_profiles.lock().await.is_empty();
+        if was_bg && !has_running && camoufox::is_camoufox_installed() {
+            let target_pid = {
+                let cfg = state.config.lock().await;
+                let profiles = state.profiles.lock().await;
+                match cfg.last_active_profile_id.as_deref() {
+                    Some(id) if id == "__default__" || profiles.iter().any(|p| p.id == id) => {
+                        id.to_string()
+                    }
+                    _ => "__default__".to_string(),
+                }
+            };
+            let _ = launch_profile_internal(target_pid, app.clone()).await;
+        }
+    });
+}
+
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Открыть RocketOne", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Выход (закрыть всё)", true, None::<&str>)?;
@@ -2106,12 +2166,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .tooltip("RocketOne Browser")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-                sync_active_overlay(app.clone());
+                wake_and_launch_if_needed(app.clone());
             }
             "quit" => {
                 if let Some(window) = app.get_webview_window("main") {
@@ -2140,13 +2195,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 ..
             } = event
             {
-                let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
-                sync_active_overlay(app.clone());
+                wake_and_launch_if_needed(tray.app_handle().clone());
             }
         });
 
@@ -2161,21 +2210,30 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-            sync_active_overlay(app.clone());
+            wake_and_launch_if_needed(app.clone());
         }))
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::new())
         .setup(|app| {
             let start_in_background = std::env::args().any(|a| a == "--background");
+            if let Some(state) = app.try_state::<AppState>() {
+                state
+                    .started_in_background
+                    .store(start_in_background, Ordering::SeqCst);
+            }
 
             // Restore last saved window geometry & maximized state BEFORE showing window (zero white flash!)
             if let Some(main_win) = app.get_webview_window("main") {
                 if let Some(state) = app.try_state::<AppState>() {
+                    #[cfg(target_os = "windows")]
+                    if let Ok(h) = main_win.hwnd() {
+                        state.cached_parent_hwnd.store(h.0 as usize, Ordering::Relaxed);
+                    }
+                    if let Ok(s) = main_win.scale_factor() {
+                        state
+                            .cached_scale_milli
+                            .store((s * 1000.0).round() as u32, Ordering::Relaxed);
+                    }
                     let saved =
                         tauri::async_runtime::block_on(async { state.config.lock().await.clone() });
                     if let (Some(w), Some(h)) = (saved.window_width, saved.window_height) {
@@ -2234,6 +2292,9 @@ pub fn run() {
             // Parallel cold-start boost: start last active Camoufox profile right away while WebView2
             // is still initializing React (cuts cold start in half; skipped in --background tray mode)
             if !start_in_background && camoufox::is_camoufox_installed() {
+                if let Some(state) = app.try_state::<AppState>() {
+                    state.boot_launch_started.store(true, Ordering::SeqCst);
+                }
                 let boot_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     let Some(state) = boot_app.try_state::<AppState>() else {
@@ -2256,7 +2317,7 @@ pub fn run() {
                 });
             }
 
-            // Gentle 1500ms safety watchdog (live resize/move is already handled immediately by WindowEvent)
+            // Gentle 1500ms safety watchdog (pure Win32 lock-free check, zero UI-thread round-trips)
             let lock_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -2305,6 +2366,14 @@ pub fn run() {
                 return;
             }
             match event {
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    if let Some(state) = window.app_handle().try_state::<AppState>() {
+                        state
+                            .cached_scale_milli
+                            .store((scale_factor * 1000.0).round() as u32, Ordering::Relaxed);
+                    }
+                    sync_active_overlay(window.app_handle().clone());
+                }
                 WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                     for lbl in ["profile-menu", "tab-context-menu"] {
                         if let Some(menu) = window.app_handle().get_webview_window(lbl) {
@@ -2490,6 +2559,7 @@ pub fn run() {
             window_toggle_maximize,
             window_close,
             window_start_dragging,
+            get_startup_flags,
             get_automations,
             save_automation,
             delete_automation,

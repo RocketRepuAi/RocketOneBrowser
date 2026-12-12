@@ -102,25 +102,34 @@ pub async fn start_profile_proxy(
     })
 }
 
+fn find_header_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+}
+
 async fn handle_client(
     mut client: TcpStream,
     mode: UpstreamMode,
     bw: Arc<BandwidthController>,
 ) -> Result<(), String> {
     let mut header_buf = Vec::with_capacity(2048);
-    let mut byte = [0u8; 1];
-    while header_buf.len() < 16384 {
-        let n = client.read(&mut byte).await.map_err(|e| e.to_string())?;
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if header_buf.len() >= 16384 {
+            return Ok(());
+        }
+        let n = client.read(&mut tmp).await.map_err(|e| e.to_string())?;
         if n == 0 {
             return Ok(());
         }
-        header_buf.push(byte[0]);
-        if header_buf.ends_with(b"\r\n\r\n") {
-            break;
+        header_buf.extend_from_slice(&tmp[..n]);
+        if let Some(end) = find_header_end(&header_buf) {
+            break end;
         }
-    }
+    };
 
-    let req_str = String::from_utf8_lossy(&header_buf);
+    let req_str = String::from_utf8_lossy(&header_buf[..header_end]);
     let first_line = req_str.lines().next().unwrap_or("");
     let parts: Vec<&str> = first_line.split_whitespace().collect();
     if parts.len() < 3 {
@@ -133,6 +142,7 @@ async fn handle_client(
     if method.eq_ignore_ascii_case("CONNECT") {
         let (host, port) = split_host_port(target, 443);
         let upstream = connect_upstream(&host, port, &mode).await?;
+        let _ = upstream.set_nodelay(true);
         client
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await
@@ -142,6 +152,7 @@ async fn handle_client(
         // Plain HTTP request: extract host from URL or Host header
         let (host, port) = extract_http_target(target, &req_str);
         let mut upstream = connect_upstream(&host, port, &mode).await?;
+        let _ = upstream.set_nodelay(true);
         upstream
             .write_all(&header_buf)
             .await
@@ -264,15 +275,15 @@ async fn connect_via_http_proxy(
         .await
         .map_err(|e| e.to_string())?;
 
-    let mut resp = Vec::with_capacity(256);
-    let mut b = [0u8; 1];
+    let mut resp = Vec::with_capacity(512);
+    let mut chunk = [0u8; 1024];
     while resp.len() < 4096 {
-        let n = stream.read(&mut b).await.map_err(|e| e.to_string())?;
+        let n = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
         if n == 0 {
             break;
         }
-        resp.push(b[0]);
-        if resp.ends_with(b"\r\n\r\n") {
+        resp.extend_from_slice(&chunk[..n]);
+        if find_header_end(&resp).is_some() {
             break;
         }
     }
@@ -374,7 +385,16 @@ async fn connect_via_socks5(
     Ok(stream)
 }
 
-async fn relay_throttled(client: TcpStream, upstream: TcpStream, bw: Arc<BandwidthController>) {
+async fn relay_throttled(mut client: TcpStream, mut upstream: TcpStream, bw: Arc<BandwidthController>) {
+    // Fast path when GX Network Limiter is OFF: zero extra task spawns, zero extra Vec allocations!
+    if bw.limit_bytes_per_sec.load(Ordering::Relaxed) == 0 {
+        if let Ok((up, down)) = tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
+            bw.upload_bytes_acc.fetch_add(up, Ordering::Relaxed);
+            bw.download_bytes_acc.fetch_add(down, Ordering::Relaxed);
+        }
+        return;
+    }
+
     let (cr, cw) = client.into_split();
     let (ur, uw) = upstream.into_split();
 
@@ -397,7 +417,7 @@ async fn copy_throttled<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     bw: Arc<BandwidthController>,
     is_upload: bool,
 ) -> std::io::Result<()> {
-    let mut buf = vec![0u8; 16 * 1024];
+    let mut buf = vec![0u8; 64 * 1024];
     let mut window_start = Instant::now();
     let mut window_bytes: u64 = 0;
 

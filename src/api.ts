@@ -246,5 +246,7 @@ export const windowToggleMaximize = () =>
   invoke<void>("window_toggle_maximize");
 export const windowClose = () => invoke<void>("window_close");
 export const windowStartDragging = () => invoke<void>("window_start_dragging");
+export const getStartupFlags = () =>
+  invoke<[boolean, boolean]>("get_startup_flags");
 
 

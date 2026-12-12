@@ -38,6 +38,7 @@ import {
   getLogs,
   getProfiles,
   getRunningProfiles,
+  getStartupFlags,
   getZapretStatus,
   hideAllEmbedded,
   isTauri,
@@ -185,7 +186,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.4.9");
+  const [appVersion, setAppVersion] = useState("0.5.0");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -337,19 +338,31 @@ export function App() {
 
     (async () => {
       try {
-        const [c, e, p, dp, autos, r, z, initialLogs, ver, activeNow] =
-          await Promise.all([
-            getConfig(),
-            getEnvironmentStatus(),
-            getProfiles(),
-            getDeletedProfiles(),
-            getAutomations(),
-            getRunningProfiles(),
-            getZapretStatus(),
-            getLogs(),
-            getAppVersion(),
-            getActiveBrowser(),
-          ]);
+        const [
+          c,
+          e,
+          p,
+          dp,
+          autos,
+          r,
+          z,
+          initialLogs,
+          ver,
+          activeNow,
+          [startedInBackground, bootLaunchStarted],
+        ] = await Promise.all([
+          getConfig(),
+          getEnvironmentStatus(),
+          getProfiles(),
+          getDeletedProfiles(),
+          getAutomations(),
+          getRunningProfiles(),
+          getZapretStatus(),
+          getLogs(),
+          getAppVersion(),
+          getActiveBrowser(),
+          getStartupFlags(),
+        ]);
         if (!mounted) return;
         setConfig(c);
         setEnv(e);
@@ -399,7 +412,12 @@ export function App() {
           setTab("browser");
         } else if (!e.camoufoxInstalled && !c.onboardingCompleted) {
           setShowWizard(true);
-        } else if (e.camoufoxInstalled && r.length === 0) {
+        } else if (
+          e.camoufoxInstalled &&
+          r.length === 0 &&
+          !startedInBackground &&
+          !bootLaunchStarted
+        ) {
           // Restore last active profile (with all other previously open profile tabs kept ready in top bar!)
           const targetToLaunch =
             (savedLast && initialTabs.includes(savedLast) ? savedLast : null) ??

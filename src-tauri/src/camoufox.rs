@@ -457,10 +457,13 @@ toolbar {{
 }}
 "#
     );
-    fs::write(chrome_dir.join("userChrome.css"), user_chrome_css)
-        .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
+    let chrome_css_path = chrome_dir.join("userChrome.css");
+    if fs::read_to_string(&chrome_css_path).ok().as_deref() != Some(user_chrome_css.as_str()) {
+        fs::write(&chrome_css_path, user_chrome_css)
+            .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
+    }
 
-    // 2. user.js: Monolithic borderless client area (inTitlebar=0), Chrome-like tab sizing, memory saver, session restore
+    // 2. user.js: Monolithic borderless client area (inTitlebar=0), GPU acceleration, warm caches, lazy tab restore
     let api_token = crate::speeddial_server::api_token();
     let profile_id_escaped = profile.id.replace('"', "");
     let user_js = format!(
@@ -472,21 +475,37 @@ user_pref("browser.tabs.inTitlebar", 0);
 user_pref("browser.tabs.tabMinWidth", 42);
 user_pref("browser.tabs.tabClipWidth", 90);
 user_pref("browser.startup.homepage", "{speeddial_url}");
+user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.startup.page", 3);
 user_pref("browser.startup.preXulSkeletonUI", false);
 user_pref("browser.sessionstore.resume_from_crash", true);
 user_pref("browser.sessionstore.restore_on_demand", true);
 user_pref("browser.sessionstore.restore_pinned_tabs_on_demand", true);
+user_pref("browser.sessionstore.interval", 60000);
 user_pref("browser.toolbars.bookmarks.visibility", "always");
 user_pref("browser.tabs.groups.enabled", true);
-user_pref("dom.ipc.processCount", 4);
+user_pref("dom.ipc.processCount", 8);
 user_pref("nglayout.initialpaint.delay", 0);
+user_pref("gfx.webrender.all", true);
+user_pref("layers.acceleration.force-enabled", true);
+user_pref("media.hardware-video-decoding.enabled", true);
+user_pref("browser.cache.disk.enable", true);
+user_pref("browser.cache.disk.smart_size.enabled", true);
+user_pref("browser.cache.memory.enable", true);
+user_pref("browser.cache.memory.capacity", 131072);
 user_pref("browser.sessionhistory.max_total_viewers", 2);
-user_pref("browser.cache.memory.capacity", 65536);
 user_pref("browser.tabs.unloadOnLowMemory", true);
 user_pref("browser.tabs.min_inactive_duration_before_unload", 180000);
+user_pref("network.http.max-persistent-connections-per-server", 10);
+user_pref("network.dnsCacheEntries", 1000);
+user_pref("network.dnsCacheExpiration", 3600);
 user_pref("toolkit.telemetry.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("extensions.pocket.enabled", false);
+user_pref("app.normandy.enabled", false);
+user_pref("browser.newtabpage.activity-stream.telemetry", false);
+user_pref("browser.newtabpage.activity-stream.feeds.telemetry", false);
+user_pref("browser.ping-centre.telemetry", false);
 user_pref("network.proxy.type", 1);
 user_pref("network.proxy.http", "127.0.0.1");
 user_pref("network.proxy.http_port", {local_proxy_port});
@@ -500,8 +519,11 @@ user_pref("media.peerconnection.ice.default_address_only", true);
 user_pref("browser.shell.checkDefaultBrowser", false);
 "#
     );
-    fs::write(pdir.join("user.js"), user_js)
-        .map_err(|e| format!("Не удалось записать user.js: {e}"))?;
+    let user_js_path = pdir.join("user.js");
+    if fs::read_to_string(&user_js_path).ok().as_deref() != Some(user_js.as_str()) {
+        fs::write(&user_js_path, user_js)
+            .map_err(|e| format!("Не удалось записать user.js: {e}"))?;
+    }
 
     Ok((pdir, speeddial_url))
 }
@@ -543,7 +565,7 @@ try {{
 try {{
   Services.obs.addObserver(function(subject) {{
     try {{
-      subject.addEventListener("DOMContentLoaded", function() {{
+      subject.addEventListener("load", function() {{
         const href = subject.location ? String(subject.location.href || "") : "";
         if (href !== "chrome://browser/content/browser.xhtml") return;
         if (subject.gInitialPages && Array.isArray(subject.gInitialPages)) {{
@@ -556,7 +578,7 @@ try {{
         }}
         if (!subject.__rocketOneAutoStarted) {{
           subject.__rocketOneAutoStarted = true;
-          subject.setTimeout(() => startRocketOneAutomationAgent(subject), 2500);
+          subject.setTimeout(() => startRocketOneAutomationAgent(subject), 3000);
         }}
       }}, {{ once: true }});
     }} catch (e) {{}}

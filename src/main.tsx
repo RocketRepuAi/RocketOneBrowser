@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { ProfileMenuPopup } from "./components/ProfileMenuPopup";
+import { TabContextMenuPopup } from "./components/TabContextMenuPopup";
 import "./index.css";
 
 const popupMode = new URLSearchParams(window.location.search).get("popup");
@@ -29,6 +30,12 @@ window.addEventListener("keydown", (e) => {
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {popupMode === "profile-menu" ? <ProfileMenuPopup /> : <App />}
+    {popupMode === "profile-menu" ? (
+      <ProfileMenuPopup />
+    ) : popupMode === "tab-context-menu" ? (
+      <TabContextMenuPopup />
+    ) : (
+      <App />
+    )}
   </React.StrictMode>
 );

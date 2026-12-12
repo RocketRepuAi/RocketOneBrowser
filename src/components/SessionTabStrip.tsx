@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus, Globe, X } from "lucide-react";
-import { DEFAULT_BROWSER_ID } from "../api";
+import {
+  DEFAULT_BROWSER_ID,
+  isTauri,
+  onTabContextAction,
+  openTabContextMenu,
+} from "../api";
 import type { BrowserProfile } from "../types";
 
 export interface SessionTabGroup {
@@ -64,6 +69,11 @@ export function SessionTabStrip({
     startX: number;
     moved: boolean;
   } | null>(null);
+
+  const groupsRef = useRef<SessionTabGroup[]>(groups);
+  groupsRef.current = groups;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     try {
@@ -143,6 +153,108 @@ export function SessionTabStrip({
     );
   };
 
+  const removeFromGroup = (memberId: string) => {
+    setGroups((prev) =>
+      prev
+        .map((g) => ({
+          ...g,
+          memberIds: g.memberIds.filter((m) => m !== memberId),
+        }))
+        .filter((g) => g.memberIds.length > 0)
+    );
+  };
+
+  const createGroupFor = (memberId: string) => {
+    const curGroups = groupsRef.current;
+    const color = GROUP_COLORS[curGroups.length % GROUP_COLORS.length];
+    const id = `grp_${Date.now()}`;
+    const name = `Группа ${curGroups.length + 1}`;
+    setGroups((prev) => [
+      ...prev
+        .map((g) => ({
+          ...g,
+          memberIds: g.memberIds.filter((m) => m !== memberId),
+        }))
+        .filter((g) => g.memberIds.length > 0),
+      { id, name, color, collapsed: false, memberIds: [memberId] },
+    ]);
+    setEditingGroupId(id);
+    setEditingName(name);
+  };
+
+  const toggleGroupCollapse = (groupId: string) => {
+    setGroups((prev) =>
+      prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
+    );
+  };
+
+  // Listen to commands chosen from the floating Chrome-style right-click menu
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    onTabContextAction((ev) => {
+      switch (ev.action) {
+        case "group-color":
+          if (ev.targetId && ev.color) {
+            setGroups((prev) =>
+              prev.map((g) =>
+                g.id === ev.targetId ? { ...g, color: ev.color! } : g
+              )
+            );
+          }
+          break;
+        case "group-rename":
+          if (ev.targetId) {
+            const grp = groupsRef.current.find((g) => g.id === ev.targetId);
+            if (grp) {
+              setEditingGroupId(grp.id);
+              setEditingName(grp.name);
+            }
+          }
+          break;
+        case "group-toggle":
+          if (ev.targetId) toggleGroupCollapse(ev.targetId);
+          break;
+        case "group-ungroup":
+          if (ev.targetId) {
+            setGroups((prev) => prev.filter((g) => g.id !== ev.targetId));
+          }
+          break;
+        case "group-close-all":
+          if (ev.targetId) {
+            const grp = groupsRef.current.find((g) => g.id === ev.targetId);
+            if (grp) {
+              const toClose = [...grp.memberIds];
+              setGroups((prev) => prev.filter((g) => g.id !== ev.targetId));
+              for (const mid of toClose) {
+                onCloseRef.current(mid);
+              }
+            }
+          }
+          break;
+        case "tab-new-group":
+          if (ev.targetId) createGroupFor(ev.targetId);
+          break;
+        case "tab-add-to-group":
+          if (ev.targetId && ev.groupId) assignToGroup(ev.targetId, ev.groupId);
+          break;
+        case "tab-remove-from-group":
+          if (ev.targetId) removeFromGroup(ev.targetId);
+          break;
+        case "tab-close":
+          if (ev.targetId) onCloseRef.current(ev.targetId);
+          break;
+        default:
+          break;
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
   // Smooth Chrome-style live Pointer Events drag-and-drop (immune to Tauri window drag-region!)
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
@@ -205,54 +317,6 @@ export function SessionTabStrip({
     return null;
   }
 
-  const removeFromGroup = (memberId: string) => {
-    setGroups((prev) =>
-      prev
-        .map((g) => ({
-          ...g,
-          memberIds: g.memberIds.filter((m) => m !== memberId),
-        }))
-        .filter((g) => g.memberIds.length > 0)
-    );
-  };
-
-  const createGroupFor = (memberId: string) => {
-    const color = GROUP_COLORS[groups.length % GROUP_COLORS.length];
-    const id = `grp_${Date.now()}`;
-    const name = `Группа ${groups.length + 1}`;
-    setGroups((prev) => [
-      ...prev
-        .map((g) => ({
-          ...g,
-          memberIds: g.memberIds.filter((m) => m !== memberId),
-        }))
-        .filter((g) => g.memberIds.length > 0),
-      { id, name, color, collapsed: false, memberIds: [memberId] },
-    ]);
-    setEditingGroupId(id);
-    setEditingName(name);
-  };
-
-  const toggleGroupCollapse = (groupId: string) => {
-    setGroups((prev) =>
-      prev.map((g) => (g.id === groupId ? { ...g, collapsed: !g.collapsed } : g))
-    );
-  };
-
-  const cycleGroupColor = (groupId: string) => {
-    setGroups((prev) =>
-      prev.map((g) => {
-        if (g.id !== groupId) return g;
-        const idx = GROUP_COLORS.indexOf(g.color);
-        return { ...g, color: GROUP_COLORS[(idx + 1) % GROUP_COLORS.length] };
-      })
-    );
-  };
-
-  const dissolveGroup = (groupId: string) => {
-    setGroups((prev) => prev.filter((g) => g.id !== groupId));
-  };
-
   const commitRename = () => {
     if (!editingGroupId) return;
     const trimmed = editingName.trim();
@@ -262,6 +326,37 @@ export function SessionTabStrip({
       );
     }
     setEditingGroupId(null);
+  };
+
+  const openGroupMenu = (e: React.MouseEvent, group: SessionTabGroup) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isTauri()) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    openTabContextMenu(rect.left, rect.bottom, 186, {
+      kind: "group",
+      targetId: group.id,
+      groupName: group.name,
+      groupColor: group.color,
+      groupCollapsed: group.collapsed,
+      groups: groups.map((g) => ({ id: g.id, name: g.name, color: g.color })),
+    }).catch(() => {});
+  };
+
+  const openTabMenu = (e: React.MouseEvent, rid: string, inGroupId: string | null) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isTauri()) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const otherGroupsCount = groups.filter((g) => g.id !== inGroupId).length;
+    const rows = 2 + otherGroupsCount + (inGroupId ? 1 : 0);
+    const heightCss = 22 + rows * 31;
+    openTabContextMenu(rect.left, rect.bottom, heightCss, {
+      kind: "tab",
+      targetId: rid,
+      inGroupId,
+      groups: groups.map((g) => ({ id: g.id, name: g.name, color: g.color })),
+    }).catch(() => {});
   };
 
   const renderedGroupIds = new Set<string>();
@@ -285,7 +380,7 @@ export function SessionTabStrip({
     }
   }
 
-  const renderTab = (rid: string, groupColor?: string) => {
+  const renderTab = (rid: string, group?: SessionTabGroup) => {
     const isDef = rid === DEFAULT_BROWSER_ID;
     const prof = isDef ? null : profiles.find((p) => p.id === rid);
     if (!isDef && !prof) return null;
@@ -303,23 +398,11 @@ export function SessionTabStrip({
           e.stopPropagation();
           dragStateRef.current = { id: rid, startX: e.clientX, moved: false };
         }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (groupColor) {
-            removeFromGroup(rid);
-          } else {
-            createGroupFor(rid);
-          }
-        }}
-        title={
-          groupColor
-            ? "Потяните для смены порядка • ПКМ — убрать из группы"
-            : "Потяните для смены порядка • ПКМ — создать группу"
-        }
+        onContextMenu={(e) => openTabMenu(e, rid, group?.id ?? null)}
+        title="Потяните для смены порядка • ПКМ — меню вкладки"
         style={
-          groupColor
-            ? { borderBottomColor: groupColor, borderBottomWidth: 2 }
+          group
+            ? { borderBottomColor: group.color, borderBottomWidth: 2 }
             : undefined
         }
         className={`flex items-center gap-1.5 px-2.5 py-1 rounded-t-lg text-xs cursor-grab active:cursor-grabbing select-none border transition-colors ${
@@ -383,12 +466,8 @@ export function SessionTabStrip({
                 setEditingGroupId(group.id);
                 setEditingName(group.name);
               }}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                dissolveGroup(group.id);
-              }}
-              title="Клик — свернуть/развернуть • Клик по точке — цвет • Двойной клик — переименовать • ПКМ — разгруппировать"
+              onContextMenu={(e) => openGroupMenu(e, group)}
+              title="Клик — свернуть/развернуть • ПКМ — меню группы"
               style={{
                 backgroundColor: `${group.color}26`,
                 borderColor: `${group.color}80`,
@@ -397,15 +476,9 @@ export function SessionTabStrip({
                 isGroupDrop ? "ring-1 ring-white" : ""
               }`}
             >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  cycleGroupColor(group.id);
-                }}
-                className="w-2.5 h-2.5 rounded-full shrink-0 cursor-pointer hover:scale-110 transition-transform"
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0"
                 style={{ backgroundColor: group.color }}
-                title="Сменить цвет группы"
               />
               {isEditing ? (
                 <input
@@ -428,8 +501,7 @@ export function SessionTabStrip({
               )}
             </div>
 
-            {!group.collapsed &&
-              members.map((rid) => renderTab(rid, group.color))}
+            {!group.collapsed && members.map((rid) => renderTab(rid, group))}
           </div>
         );
       })}
@@ -443,7 +515,7 @@ export function SessionTabStrip({
             if (target) createGroupFor(target);
           }}
           className="w-6 h-6 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/80 transition cursor-pointer shrink-0"
-          title="Создать группу для активного профиля (или ПКМ по вкладке)"
+          title="Создать группу для активного профиля"
         >
           <FolderPlus className="w-3.5 h-3.5" />
         </button>

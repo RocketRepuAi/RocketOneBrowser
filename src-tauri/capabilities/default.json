@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default capabilities for RocketOne",
-  "windows": ["main", "profile-menu"],
+  "windows": ["main", "profile-menu", "tab-context-menu"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

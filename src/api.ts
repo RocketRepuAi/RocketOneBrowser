@@ -146,3 +146,56 @@ export const onProfileMenuRefresh = (
   cb: (snap: ProfileMenuSnapshot) => void
 ): Promise<UnlistenFn> =>
   listen<ProfileMenuSnapshot>("profile-menu-refresh", (e) => cb(e.payload));
+
+export interface TabContextMenuPayload {
+  kind: "group" | "tab";
+  targetId: string;
+  groupName?: string;
+  groupColor?: string;
+  groupCollapsed?: boolean;
+  inGroupId?: string | null;
+  groups: Array<{ id: string; name: string; color: string }>;
+}
+
+export interface TabContextActionPayload {
+  action:
+    | "close-menu"
+    | "group-color"
+    | "group-rename"
+    | "group-toggle"
+    | "group-ungroup"
+    | "group-close-all"
+    | "tab-new-group"
+    | "tab-add-to-group"
+    | "tab-remove-from-group"
+    | "tab-close";
+  targetId?: string;
+  groupId?: string;
+  color?: string;
+}
+
+export const openTabContextMenu = (
+  anchorXCss: number,
+  anchorYCss: number,
+  heightCss: number,
+  payload: TabContextMenuPayload
+) =>
+  invoke<void>("open_tab_context_menu", {
+    anchorXCss,
+    anchorYCss,
+    heightCss,
+    payload,
+  });
+
+export const tabContextMenuAction = (payload: TabContextActionPayload) =>
+  invoke<void>("tab_context_menu_action", { payload });
+
+export const onTabContextRefresh = (
+  cb: (payload: TabContextMenuPayload) => void
+): Promise<UnlistenFn> =>
+  listen<TabContextMenuPayload>("tab-context-refresh", (e) => cb(e.payload));
+
+export const onTabContextAction = (
+  cb: (payload: TabContextActionPayload) => void
+): Promise<UnlistenFn> =>
+  listen<TabContextActionPayload>("tab-context-action", (e) => cb(e.payload));

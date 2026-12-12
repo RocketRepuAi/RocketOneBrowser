@@ -762,6 +762,82 @@ async fn profile_menu_action(
 }
 
 #[tauri::command]
+async fn open_tab_context_menu(
+    anchor_x_css: f64,
+    anchor_y_css: f64,
+    height_css: f64,
+    payload: serde_json::Value,
+    app: AppHandle,
+) -> Result<(), String> {
+    let Some((main_hwnd, sx, sy, cw, _ch)) = get_main_viewport_rect(&app) else {
+        return Ok(());
+    };
+    let Some(main_win) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let (client_x, client_y) = window_embed::get_viewport_screen_rect(main_hwnd, 0, 0)
+        .map(|(x, y, _, _)| (x, y))
+        .unwrap_or((sx, sy));
+
+    let logical_w = 228.0_f64;
+    let logical_h = height_css.clamp(96.0, 340.0);
+    let phys_w = (logical_w * scale).round() as u32;
+    let phys_h = (logical_h * scale).round() as u32;
+    let max_x = client_x + cw - (phys_w as i32) - 6;
+    let phys_x = (client_x + (anchor_x_css * scale).round() as i32)
+        .min(max_x)
+        .max(client_x + 6);
+    let phys_y = client_y + ((anchor_y_css + 4.0) * scale).round() as i32;
+
+    if let Some(win) = app.get_webview_window("tab-context-menu") {
+        let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+        let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
+        let _ = app.emit_to("tab-context-menu", "tab-context-refresh", &payload);
+        let _ = win.show();
+        let _ = win.set_focus();
+    } else {
+        let win = WebviewWindowBuilder::new(
+            &app,
+            "tab-context-menu",
+            WebviewUrl::App("index.html?popup=tab-context-menu".into()),
+        )
+        .title("Меню вкладки")
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .visible(false)
+        .inner_size(logical_w, logical_h)
+        .build()
+        .map_err(|e| format!("Не удалось открыть контекстное меню: {e}"))?;
+
+        let _ = win.set_size(PhysicalSize::new(phys_w, phys_h));
+        let _ = win.set_position(PhysicalPosition::new(phys_x, phys_y));
+        let _ = win.show();
+        let _ = win.set_focus();
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let _ = app_clone.emit_to("tab-context-menu", "tab-context-refresh", &payload);
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn tab_context_menu_action(
+    payload: serde_json::Value,
+    app: AppHandle,
+) -> Result<(), String> {
+    if let Some(menu) = app.get_webview_window("tab-context-menu") {
+        let _ = menu.hide();
+    }
+    let _ = app.emit_to("main", "tab-context-action", &payload);
+    Ok(())
+}
+
+#[tauri::command]
 async fn stop_profile(
     profile_id: String,
     app: AppHandle,
@@ -1478,7 +1554,7 @@ pub fn run() {
             spawn_telemetry_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());
 
-            // Pre-warm the hidden profile-menu popup 1.2s after launch so opening it is instant (<5ms)
+            // Pre-warm hidden floating popup windows 1.2s after launch so opening them is instant (<5ms)
             let prewarm_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -1495,6 +1571,21 @@ pub fn run() {
                     .resizable(false)
                     .visible(false)
                     .inner_size(278.0, 260.0)
+                    .build();
+                }
+                if prewarm_app.get_webview_window("tab-context-menu").is_none() {
+                    let _ = WebviewWindowBuilder::new(
+                        &prewarm_app,
+                        "tab-context-menu",
+                        WebviewUrl::App("index.html?popup=tab-context-menu".into()),
+                    )
+                    .title("Меню вкладки")
+                    .decorations(false)
+                    .always_on_top(true)
+                    .skip_taskbar(true)
+                    .resizable(false)
+                    .visible(false)
+                    .inner_size(228.0, 200.0)
                     .build();
                 }
             });
@@ -1541,16 +1632,26 @@ pub fn run() {
                 }
                 return;
             }
+            if window.label() == "tab-context-menu" {
+                if let WindowEvent::Focused(false) = event {
+                    let _ = window.hide();
+                }
+                return;
+            }
             match event {
                 WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
-                    if let Some(menu) = window.app_handle().get_webview_window("profile-menu") {
-                        let _ = menu.hide();
+                    for lbl in ["profile-menu", "tab-context-menu"] {
+                        if let Some(menu) = window.app_handle().get_webview_window(lbl) {
+                            let _ = menu.hide();
+                        }
                     }
                     sync_active_overlay(window.app_handle().clone());
                 }
                 WindowEvent::CloseRequested { api, .. } => {
-                    if let Some(menu) = window.app_handle().get_webview_window("profile-menu") {
-                        let _ = menu.hide();
+                    for lbl in ["profile-menu", "tab-context-menu"] {
+                        if let Some(menu) = window.app_handle().get_webview_window(lbl) {
+                            let _ = menu.hide();
+                        }
                     }
                     let minimize = tauri::async_runtime::block_on(async {
                         if let Some(s) = window.app_handle().try_state::<AppState>() {
@@ -1573,8 +1674,10 @@ pub fn run() {
                         }
                         let _ = window.hide();
                     } else if let Some(state) = window.app_handle().try_state::<AppState>() {
-                        if let Some(menu) = window.app_handle().get_webview_window("profile-menu") {
-                            let _ = menu.close();
+                        for lbl in ["profile-menu", "tab-context-menu"] {
+                            if let Some(menu) = window.app_handle().get_webview_window(lbl) {
+                                let _ = menu.close();
+                            }
                         }
                         tauri::async_runtime::block_on(async {
                             stop_all_profiles_internal(&state).await;
@@ -1606,6 +1709,8 @@ pub fn run() {
             set_telemetry_active,
             toggle_profile_menu,
             profile_menu_action,
+            open_tab_context_menu,
+            tab_context_menu_action,
             check_camoufox_update,
             install_or_update_camoufox,
             get_zapret_status,

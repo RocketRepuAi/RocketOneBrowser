@@ -683,34 +683,30 @@ export function ProfilesView({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">
-                  Часовой пояс
+                  Часовой пояс (список или свой)
                 </label>
-                <select
+                <input
+                  type="text"
+                  list="rocketone-tz-list"
                   value={timezone}
                   onChange={(e) => setTimezone(e.target.value)}
-                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
-                >
-                  {TIMEZONE_OPTIONS.map((tz) => (
-                    <option key={tz.value} value={tz.value}>
-                      {tz.label}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Europe/Moscow, Asia/Seoul..."
+                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
+                />
               </div>
 
               <div>
-                <label className="block text-xs text-zinc-400 mb-1">Язык</label>
-                <select
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Язык (список или свой)
+                </label>
+                <input
+                  type="text"
+                  list="rocketone-lang-list"
                   value={language}
                   onChange={(e) => setLanguage(e.target.value)}
-                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
-                >
-                  {LANGUAGE_OPTIONS.map((lang) => (
-                    <option key={lang.value} value={lang.value}>
-                      {lang.label}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="ru-RU, en-US, ko-KR..."
+                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
+                />
               </div>
             </div>
 
@@ -947,10 +943,12 @@ export function ProfilesView({
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">
-                  Часовой пояс
+                  Часовой пояс (список или свой)
                 </label>
-                <select
-                  value={editingProfile.fingerprint.timezone || "Europe/Moscow"}
+                <input
+                  type="text"
+                  list="rocketone-tz-list"
+                  value={editingProfile.fingerprint.timezone || ""}
                   onChange={(e) =>
                     setEditingProfile({
                       ...editingProfile,
@@ -960,20 +958,19 @@ export function ProfilesView({
                       },
                     })
                   }
-                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
-                >
-                  {TIMEZONE_OPTIONS.map((tz) => (
-                    <option key={tz.value} value={tz.value}>
-                      {tz.label}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="Europe/Moscow, Asia/Seoul..."
+                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
+                />
               </div>
 
               <div>
-                <label className="block text-xs text-zinc-400 mb-1">Язык</label>
-                <select
-                  value={editingProfile.fingerprint.language || "ru-RU"}
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Язык (список или свой)
+                </label>
+                <input
+                  type="text"
+                  list="rocketone-lang-list"
+                  value={editingProfile.fingerprint.language || ""}
                   onChange={(e) =>
                     setEditingProfile({
                       ...editingProfile,
@@ -983,14 +980,9 @@ export function ProfilesView({
                       },
                     })
                   }
-                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
-                >
-                  {LANGUAGE_OPTIONS.map((lang) => (
-                    <option key={lang.value} value={lang.value}>
-                      {lang.label}
-                    </option>
-                  ))}
-                </select>
+                  placeholder="ru-RU, en-US, ko-KR..."
+                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
+                />
               </div>
             </div>
 
@@ -1012,6 +1004,21 @@ export function ProfilesView({
           </form>
         </div>
       )}
+
+      <datalist id="rocketone-tz-list">
+        {TIMEZONE_OPTIONS.map((tz) => (
+          <option key={tz.value} value={tz.value}>
+            {tz.label}
+          </option>
+        ))}
+      </datalist>
+      <datalist id="rocketone-lang-list">
+        {LANGUAGE_OPTIONS.map((lang) => (
+          <option key={lang.value} value={lang.value}>
+            {lang.label}
+          </option>
+        ))}
+      </datalist>
     </div>
   );
 }

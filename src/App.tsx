@@ -133,6 +133,7 @@ export function App() {
   const [env, setEnv] = useState<EnvironmentStatus>(DEFAULT_ENV);
   const [profiles, setProfiles] = useState<BrowserProfile[]>([]);
   const [runningIds, setRunningIds] = useState<string[]>([]);
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [zapretStatus, setZapretStatus] =
     useState<ZapretStatusSnapshot>(DEFAULT_ZAPRET);
   const [telemetry, setTelemetry] = useState<GxTelemetry>(DEFAULT_TELEMETRY);
@@ -143,7 +144,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.3.0");
+  const [appVersion, setAppVersion] = useState("0.3.1");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -157,6 +158,61 @@ export function App() {
   const profileBtnRef = useRef<HTMLButtonElement | null>(null);
   const runningIdsRef = useRef<string[]>([]);
   runningIdsRef.current = runningIds;
+  const activeBrowserIdRef = useRef<string | null>(null);
+  activeBrowserIdRef.current = activeBrowserId;
+  const lastUsedAtRef = useRef<Map<string, number>>(new Map());
+
+  // Ensure every running profile is reflected in openTabIds (hibernated tabs stay in openTabIds!)
+  useEffect(() => {
+    if (runningIds.length === 0) return;
+    setOpenTabIds((prev) => {
+      let changed = false;
+      const next = [...prev];
+      for (const id of runningIds) {
+        if (!next.includes(id)) {
+          next.push(id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [runningIds]);
+
+  // Track last-used timestamp whenever user switches profiles
+  useEffect(() => {
+    if (activeBrowserId) {
+      lastUsedAtRef.current.set(activeBrowserId, Date.now());
+    }
+  }, [activeBrowserId]);
+
+  // Auto-Hibernation (Chrome Memory Saver for profiles):
+  // Keep up to 3 most recently used profiles hot in RAM; gracefully sleep older inactive (>60s)
+  // profiles to 0 MB RAM while keeping their tabs & groups right in the top bar!
+  useEffect(() => {
+    if (!isTauri()) return;
+    const timer = setInterval(() => {
+      const running = runningIdsRef.current;
+      const MAX_HOT_PROFILES = 3;
+      if (running.length <= MAX_HOT_PROFILES) return;
+
+      const now = Date.now();
+      const active = activeBrowserIdRef.current;
+      const candidates = running
+        .filter((id) => id !== active)
+        .map((id) => ({ id, lastUsed: lastUsedAtRef.current.get(id) ?? 0 }))
+        .sort((a, b) => a.lastUsed - b.lastUsed);
+
+      const excess = running.length - MAX_HOT_PROFILES;
+      const toSleep = candidates
+        .slice(0, excess)
+        .filter((c) => now - c.lastUsed > 60_000);
+
+      for (const item of toSleep) {
+        stopProfile(item.id).catch(() => {});
+      }
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Sync dynamic CSS --accent variable whenever accentColor changes
   useEffect(() => {
@@ -366,10 +422,13 @@ export function App() {
     setRunningIds(await getRunningProfiles());
   };
 
-  const handleStopProfile = async (id: string) => {
-    await stopProfile(id);
-    setRunningIds(await getRunningProfiles());
-  };
+  const handleStopProfile = useCallback(async (id: string) => {
+    setOpenTabIds((prev) => prev.filter((x) => x !== id));
+    if (runningIdsRef.current.includes(id)) {
+      await stopProfile(id);
+      setRunningIds(await getRunningProfiles());
+    }
+  }, []);
 
   const handleConnectZapret = async () => {
     try {
@@ -515,6 +574,7 @@ export function App() {
 
           {/* Chrome-style flex-adaptive, draggable & groupable session tabs */}
           <SessionTabStrip
+            openTabIds={openTabIds}
             runningIds={runningIds}
             profiles={profiles}
             activeBrowserId={activeBrowserId}
@@ -522,7 +582,7 @@ export function App() {
             onClose={handleStopProfile}
           />
 
-          {runningIds.length === 0 && (
+          {openTabIds.length === 0 && (
             <div data-tauri-drag-region className="flex-1 min-w-[24px] h-full" />
           )}
         </div>

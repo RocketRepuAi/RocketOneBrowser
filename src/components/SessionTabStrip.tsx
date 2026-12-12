@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { FolderPlus, Globe, X } from "lucide-react";
+import { FolderPlus, Globe, Moon, X } from "lucide-react";
 import {
   DEFAULT_BROWSER_ID,
   isTauri,
@@ -39,6 +39,7 @@ function loadJson<T>(key: string, fallback: T): T {
 }
 
 interface SessionTabStripProps {
+  openTabIds: string[];
   runningIds: string[];
   profiles: BrowserProfile[];
   activeBrowserId: string | null;
@@ -47,6 +48,7 @@ interface SessionTabStripProps {
 }
 
 export function SessionTabStrip({
+  openTabIds,
   runningIds,
   profiles,
   activeBrowserId,
@@ -72,6 +74,7 @@ export function SessionTabStrip({
     id: string;
     originX: number;
     lastClientX: number;
+    lastSwapAt: number;
     moved: boolean;
   } | null>(null);
 
@@ -97,10 +100,10 @@ export function SessionTabStrip({
   }, [groups]);
 
   const orderedIds = useMemo(() => {
-    const existing = tabOrder.filter((id) => runningIds.includes(id));
-    const added = runningIds.filter((id) => !existing.includes(id));
+    const existing = tabOrder.filter((id) => openTabIds.includes(id));
+    const added = openTabIds.filter((id) => !existing.includes(id));
     return [...existing, ...added];
-  }, [tabOrder, runningIds]);
+  }, [tabOrder, openTabIds]);
 
   const orderedIdsRef = useRef<string[]>(orderedIds);
   orderedIdsRef.current = orderedIds;
@@ -109,13 +112,13 @@ export function SessionTabStrip({
     const map = new Map<string, SessionTabGroup>();
     for (const g of groups) {
       for (const m of g.memberIds) {
-        if (runningIds.includes(m)) {
+        if (openTabIds.includes(m)) {
           map.set(m, g);
         }
       }
     }
     return map;
-  }, [groups, runningIds]);
+  }, [groups, openTabIds]);
 
   const groupByMemberRef = useRef(groupByMember);
   groupByMemberRef.current = groupByMember;
@@ -316,11 +319,13 @@ export function SessionTabStrip({
     };
   }, []);
 
-  // Chrome-style 60FPS smooth Pointer Events drag (dragged tab tracks cursor, siblings slide with FLIP)
+  // Chrome-style 60FPS smooth Pointer Events drag:
+  // Neighboring tabs anticipate your move and slide out of the way early (at ~32% leading-edge overlap, just like Chrome!)
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       const ds = dragStateRef.current;
       if (!ds) return;
+      const moveDelta = e.clientX - ds.lastClientX;
       ds.lastClientX = e.clientX;
       const dx = e.clientX - ds.originX;
 
@@ -335,25 +340,35 @@ export function SessionTabStrip({
         draggedEl.style.transition = "none";
         draggedEl.style.transform = `translate3d(${dx}px, 0, 0)`;
 
-        // Check midpoint crossing against sibling tabs for smooth swap
-        const dragRect = draggedEl.getBoundingClientRect();
-        const dragCenter = dragRect.left + dragRect.width / 2;
-        const curOrder = orderedIdsRef.current;
-        const dragIdx = curOrder.indexOf(ds.id);
+        const now = performance.now();
+        if (Math.abs(moveDelta) > 0 && now - ds.lastSwapAt > 65) {
+          const dragRect = draggedEl.getBoundingClientRect();
+          const curOrder = orderedIdsRef.current;
+          const dragIdx = curOrder.indexOf(ds.id);
 
-        for (const [otherId, otherEl] of tabElMapRef.current.entries()) {
-          if (otherId === ds.id) continue;
-          const otherRect = otherEl.getBoundingClientRect();
-          const otherMid = otherRect.left + otherRect.width / 2;
-          const otherIdx = curOrder.indexOf(otherId);
-          if (otherIdx === -1 || dragIdx === -1) continue;
-
-          if (dragIdx < otherIdx && dragCenter > otherMid) {
-            moveTab(ds.id, otherId);
-            break;
-          } else if (dragIdx > otherIdx && dragCenter < otherMid) {
-            moveTab(ds.id, otherId);
-            break;
+          if (dragIdx !== -1) {
+            // Check immediate neighbor in direction of movement first (prevents multi-skipping & oscillation)
+            if (moveDelta > 0 && dragIdx < curOrder.length - 1) {
+              const rightId = curOrder[dragIdx + 1];
+              const rightEl = tabElMapRef.current.get(rightId);
+              if (rightEl) {
+                const r = rightEl.getBoundingClientRect();
+                if (dragRect.right > r.left + r.width * 0.32) {
+                  ds.lastSwapAt = now;
+                  moveTab(ds.id, rightId);
+                }
+              }
+            } else if (moveDelta < 0 && dragIdx > 0) {
+              const leftId = curOrder[dragIdx - 1];
+              const leftEl = tabElMapRef.current.get(leftId);
+              if (leftEl) {
+                const r = leftEl.getBoundingClientRect();
+                if (dragRect.left < r.right - r.width * 0.32) {
+                  ds.lastSwapAt = now;
+                  moveTab(ds.id, leftId);
+                }
+              }
+            }
           }
         }
       }
@@ -399,7 +414,7 @@ export function SessionTabStrip({
     };
   }, [onSelect]);
 
-  if (runningIds.length === 0) {
+  if (openTabIds.length === 0) {
     return null;
   }
 
@@ -476,6 +491,7 @@ export function SessionTabStrip({
     if (!isDef && !prof) return null;
     const isActiveTab = activeBrowserId === rid;
     const isDragging = draggingId === rid;
+    const isSleeping = !runningIds.includes(rid);
 
     return (
       <div
@@ -497,11 +513,16 @@ export function SessionTabStrip({
             id: rid,
             originX: e.clientX,
             lastClientX: e.clientX,
+            lastSwapAt: 0,
             moved: false,
           };
         }}
         onContextMenu={(e) => openTabMenu(e, rid, group?.id ?? null)}
-        title="Потяните для смены порядка • ПКМ — меню вкладки"
+        title={
+          isSleeping
+            ? "Спящий режим (0 МБ ОЗУ) — клик для пробуждения • ПКМ — меню"
+            : "Потяните для смены порядка • ПКМ — меню вкладки"
+        }
         style={
           group
             ? { borderBottomColor: group.color, borderBottomWidth: 2 }
@@ -510,11 +531,15 @@ export function SessionTabStrip({
         className={`relative flex-1 basis-[180px] min-w-[64px] max-w-[210px] flex items-center justify-between gap-1.5 pl-2.5 pr-1.5 py-1 rounded-t-lg text-xs cursor-grab active:cursor-grabbing select-none border will-change-transform transition-colors ${
           isActiveTab
             ? "bg-[#15181d] text-white gx-accent-border"
+            : isSleeping
+            ? "bg-[#0b0d10] text-zinc-500 border-zinc-800/50 hover:bg-[#13161c] hover:text-zinc-300"
             : "bg-[#0e1014] text-zinc-400 border-zinc-800/80 hover:bg-[#13161c] hover:text-zinc-200"
         } ${isDragging ? "z-30 shadow-lg ring-1 ring-[var(--accent)]" : ""}`}
       >
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          {isDef ? (
+          {isSleeping ? (
+            <Moon className="w-3 h-3 text-zinc-500 shrink-0" />
+          ) : isDef ? (
             <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
           ) : (
             <span
@@ -621,7 +646,7 @@ export function SessionTabStrip({
       })}
 
       {/* Quick button to create a new Chrome-style group for the active session */}
-      {runningIds.length > 1 && (
+      {openTabIds.length > 1 && (
         <button
           type="button"
           onClick={() => {

@@ -1,6 +1,6 @@
 [package]
 name = "rocket-one"
-version = "0.3.0"
+version = "0.3.1"
 description = "RocketOne — Anti-detect profile browser powered by Camoufox, GX Control, and built-in Zapret + Cloudflare One"
 authors = ["RocketOne"]
 edition = "2021"

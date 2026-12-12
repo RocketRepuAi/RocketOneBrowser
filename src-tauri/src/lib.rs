@@ -849,6 +849,13 @@ async fn stop_profile(
     if let Some(mut rp) = state.running_profiles.lock().await.remove(&profile_id) {
         if let Some(hwnd) = rp.hwnd {
             window_embed::close_embedded(hwnd);
+            // Give Firefox up to 1.5s to flush sessionstore.jsonlz4 cleanly before force-killing
+            for _ in 0..15 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if !window_embed::is_window_alive(hwnd) {
+                    break;
+                }
+            }
         }
         rp.proxy.stop();
         let _ = rp.child.kill();

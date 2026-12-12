@@ -431,10 +431,6 @@ toolbar {{
   padding: 2px 6px !important;
 }}
 
-.tabbrowser-tab:not([pinned]) {{
-  max-width: 240px !important;
-}}
-
 .tab-close-button {{
   border-radius: 9999px !important;
   padding: 4px !important;

@@ -186,7 +186,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.5.0");
+  const [appVersion, setAppVersion] = useState("0.5.1");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -1031,6 +1031,15 @@ export function App() {
                   ? "Запуск браузера…"
                   : "Движок Camoufox не установлен"}
               </div>
+              {envLoaded && env.camoufoxInstalled && (
+                <button
+                  type="button"
+                  onClick={() => handleSwitchToProfile(lastProfileId)}
+                  className="px-4 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer"
+                >
+                  Открыть браузер
+                </button>
+              )}
               {envLoaded && !env.camoufoxInstalled && (
                 <button
                   type="button"

@@ -646,9 +646,48 @@ async fn launch_profile_internal(profile_id: String, app: AppHandle) -> Result<(
     let state = app
         .try_state::<AppState>()
         .ok_or_else(|| "Состояние приложения не инициализировано".to_string())?;
-    if state.running_profiles.lock().await.contains_key(&profile_id) {
-        return Err("Этот профиль уже запущен".to_string());
+
+    // Self-heal: if already in running_profiles, focus it if alive; remove & relaunch if dead/stuck!
+    let existing_hwnd: Option<Option<usize>> = {
+        let mut running = state.running_profiles.lock().await;
+        if let Some(rp) = running.get(&profile_id) {
+            let alive = rp.hwnd.map(window_embed::is_window_alive).unwrap_or(false);
+            let still_booting = rp.hwnd.is_none() && rp.launched_at.elapsed() < Duration::from_secs(10);
+            if alive {
+                Some(rp.hwnd)
+            } else if still_booting {
+                return Ok(());
+            } else {
+                if let Some(mut dead) = running.remove(&profile_id) {
+                    dead.proxy.stop();
+                    let _ = dead.child.kill();
+                }
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some(Some(hwnd)) = existing_hwnd {
+        if let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&app) {
+            let running = state.running_profiles.lock().await;
+            for (id, rp) in running.iter() {
+                if id != &profile_id {
+                    if let Some(oh) = rp.hwnd {
+                        window_embed::hide_embedded(oh);
+                    }
+                }
+            }
+            drop(running);
+            window_embed::enforce_monolithic_lock(hwnd, parent_hwnd, x, y, w, h);
+            window_embed::show_embedded(hwnd);
+        }
+        *state.active_embedded_profile.lock().await = Some(profile_id.clone());
+        let _ = app.emit("active-browser-changed", Some(profile_id));
+        return Ok(());
     }
+
     {
         let mut cfg_guard = state.config.lock().await;
         if cfg_guard.last_active_profile_id.as_deref() != Some(profile_id.as_str()) {
@@ -750,18 +789,23 @@ async fn launch_profile_internal(profile_id: String, app: AppHandle) -> Result<(
                 let Some(st) = app_for_embed.try_state::<AppState>() else {
                     break;
                 };
-                if let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&app_for_embed) {
+                // ALWAYS store rp.hwnd even if main window is momentarily not visible yet!
+                {
                     let mut running = st.running_profiles.lock().await;
                     if let Some(rp) = running.get_mut(&pid_str) {
                         rp.hwnd = Some(new_hwnd);
-                        window_embed::embed_window(new_hwnd, parent_hwnd, x, y, w, h);
                     }
-                    for (other_id, other_rp) in running.iter() {
-                        if other_id != &pid_str {
-                            if let Some(oh) = other_rp.hwnd {
-                                window_embed::hide_embedded(oh);
+                    if let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&app_for_embed) {
+                        window_embed::embed_window(new_hwnd, parent_hwnd, x, y, w, h);
+                        for (other_id, other_rp) in running.iter() {
+                            if other_id != &pid_str {
+                                if let Some(oh) = other_rp.hwnd {
+                                    window_embed::hide_embedded(oh);
+                                }
                             }
                         }
+                    } else {
+                        window_embed::hide_embedded(new_hwnd);
                     }
                 }
                 *st.active_embedded_profile.lock().await = Some(pid_str.clone());
@@ -812,25 +856,30 @@ async fn focus_embedded_profile(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let Some((_, x, y, w, h)) = get_main_viewport_rect(&app) else {
+    let target_hwnd = {
+        let running = state.running_profiles.lock().await;
+        running.get(&profile_id).and_then(|rp| rp.hwnd)
+    };
+    let Some(hwnd) = target_hwnd.filter(|h| window_embed::is_window_alive(*h)) else {
+        return launch_profile_internal(profile_id, app).await;
+    };
+
+    let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&app) else {
         return Ok(());
     };
     let running = state.running_profiles.lock().await;
-    if let Some(rp) = running.get(&profile_id) {
-        if let Some(hwnd) = rp.hwnd {
-            window_embed::resize_embedded(hwnd, x, y, w, h);
-            window_embed::show_embedded(hwnd);
-        }
-    }
     for (id, rp) in running.iter() {
         if id != &profile_id {
-            if let Some(hwnd) = rp.hwnd {
-                window_embed::hide_embedded(hwnd);
+            if let Some(oh) = rp.hwnd {
+                window_embed::hide_embedded(oh);
             }
         }
     }
     let running_count = running.len();
     drop(running);
+
+    window_embed::enforce_monolithic_lock(hwnd, parent_hwnd, x, y, w, h);
+    window_embed::show_embedded(hwnd);
     *state.active_embedded_profile.lock().await = Some(profile_id.clone());
     let _ = app.emit("active-browser-changed", Some(profile_id));
     if running_count > 1 {
@@ -2138,9 +2187,9 @@ fn wake_and_launch_if_needed(app: AppHandle) {
         let Some(state) = app.try_state::<AppState>() else {
             return;
         };
-        let was_bg = state.started_in_background.swap(false, Ordering::SeqCst);
+        let _ = state.started_in_background.swap(false, Ordering::SeqCst);
         let has_running = !state.running_profiles.lock().await.is_empty();
-        if was_bg && !has_running && camoufox::is_camoufox_installed() {
+        if !has_running && camoufox::is_camoufox_installed() {
             let target_pid = {
                 let cfg = state.config.lock().await;
                 let profiles = state.profiles.lock().await;

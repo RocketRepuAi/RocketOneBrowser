@@ -364,7 +364,7 @@ fn wait_service_stopped(timeout_ms: u64) {
 }
 
 #[cfg(target_os = "windows")]
-fn is_service_running() -> bool {
+pub fn is_service_running() -> bool {
     Command::new("sc")
         .args(["query", SERVICE_NAME])
         .creation_flags(CREATE_NO_WINDOW)
@@ -374,6 +374,11 @@ fn is_service_running() -> bool {
             o.status.success() && (text.contains("RUNNING") || text.contains(": 4 "))
         })
         .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_service_running() -> bool {
+    false
 }
 
 #[cfg(target_os = "windows")]

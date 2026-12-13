@@ -120,6 +120,7 @@ pub struct AppState {
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
     pub zapret_op_lock: Mutex<()>,
     pub last_warp_mode: Mutex<Option<String>>,
+    pub last_zapret_strategy: Mutex<Option<String>>,
     pub cached_warp_status: Mutex<Option<(Instant, WarpStatus)>>,
     pub logs: Mutex<Vec<LogEntry>>,
     pub cancel_probe: Arc<AtomicBool>,
@@ -160,6 +161,7 @@ impl AppState {
             }),
             zapret_op_lock: Mutex::new(()),
             last_warp_mode: Mutex::new(None),
+            last_zapret_strategy: Mutex::new(None),
             cached_warp_status: Mutex::new(None),
             logs: Mutex::new(Vec::new()),
             cancel_probe: Arc::new(AtomicBool::new(false)),
@@ -1303,6 +1305,46 @@ async fn connect_zapret(
     let _ = save_config(&cfg);
     *state.config.lock().await = cfg.clone();
 
+    let use_proxy_mode = cfg.browser_only_zapret || cfg.cloudflare_mode == "proxy";
+
+    // Instant extension-like fast path for Browser-Only (WARP SOCKS5) mode:
+    // If the same strategy + local WARP SOCKS5 proxy tunnel are already warm & healthy,
+    // simply flip warp_socks_active=true in <100ms with ZERO WireGuard re-handshakes or rate-limits!
+    if use_proxy_mode {
+        let same_mode = state.last_warp_mode.lock().await.as_deref() == Some("proxy");
+        let same_strategy = state.last_zapret_strategy.lock().await.as_deref()
+            == Some(chosen.as_str());
+        if same_mode && same_strategy {
+            let tunnel_warm = tokio::task::spawn_blocking(|| {
+                zapret::is_service_running() && cloudflare::get_status() == WarpStatus::Connected
+            })
+            .await
+            .unwrap_or(false);
+
+            if tunnel_warm {
+                state.warp_socks_active.store(true, Ordering::Relaxed);
+                *state.cached_warp_status.lock().await = Some((Instant::now(), WarpStatus::Connected));
+                let snap = {
+                    let mut s = state.zapret_status.lock().await;
+                    s.phase = ConnectionPhase::Connected;
+                    s.active_strategy = Some(chosen.clone());
+                    s.error_message = None;
+                    s.warp_status = WarpStatus::Connected;
+                    s.clone()
+                };
+                emit_zapret_status(&app, &state).await;
+                push_log(
+                    &app,
+                    &state,
+                    "success",
+                    format!("ZapretOne активен (только браузер): {chosen} + WARP SOCKS5"),
+                )
+                .await;
+                return Ok(snap);
+            }
+        }
+    }
+
     {
         let mut s = state.zapret_status.lock().await;
         s.phase = ConnectionPhase::StartingZapret;
@@ -1323,6 +1365,7 @@ async fn connect_zapret(
     .map_err(|e| format!("Task join error: {e}"))?;
 
     if let Err(err) = start_res {
+        *state.last_zapret_strategy.lock().await = None;
         push_log(&app, &state, "error", &err).await;
         {
             let mut s = state.zapret_status.lock().await;
@@ -1349,7 +1392,6 @@ async fn connect_zapret(
     }
     emit_zapret_status(&app, &state).await;
 
-    let use_proxy_mode = cfg.browser_only_zapret || cfg.cloudflare_mode == "proxy";
     let cf_mode = if use_proxy_mode {
         "proxy".to_string()
     } else {
@@ -1383,6 +1425,7 @@ async fn connect_zapret(
     if let Err(err) = cf_connect_res {
         state.warp_socks_active.store(false, Ordering::Relaxed);
         *state.last_warp_mode.lock().await = None;
+        *state.last_zapret_strategy.lock().await = None;
         push_log(
             &app,
             &state,
@@ -1403,6 +1446,7 @@ async fn connect_zapret(
     if let Err(err) = wait_for_warp_connected(15, &state.cancel_probe).await {
         state.warp_socks_active.store(false, Ordering::Relaxed);
         *state.last_warp_mode.lock().await = None;
+        *state.last_zapret_strategy.lock().await = None;
         push_log(
             &app,
             &state,
@@ -1425,8 +1469,9 @@ async fn connect_zapret(
         return Err(err);
     }
 
-    // Remember configured mode so subsequent ON/OFF toggles skip 3 redundant warp-cli calls!
+    // Remember configured mode & strategy so subsequent ON/OFF toggles are instant!
     *state.last_warp_mode.lock().await = Some(cf_mode_for_cache);
+    *state.last_zapret_strategy.lock().await = Some(chosen.clone());
     // Activate live local SOCKS5 routing for all open RocketOne browser profiles (zero restart needed!)
     state.warp_socks_active.store(use_proxy_mode, Ordering::Relaxed);
     *state.cached_warp_status.lock().await = Some((Instant::now(), WarpStatus::Connected));
@@ -1483,13 +1528,36 @@ async fn disconnect_zapret(
     let _op_guard = state.zapret_op_lock.lock().await;
     state.cancel_probe.store(true, Ordering::Relaxed);
     state.warp_socks_active.store(false, Ordering::Relaxed);
+
+    let cfg = state.config.lock().await.clone();
+    let use_proxy_mode = cfg.browser_only_zapret || cfg.cloudflare_mode == "proxy";
+    let was_proxy_mode = state.last_warp_mode.lock().await.as_deref() == Some("proxy");
+
+    // In Browser-Only (WARP SOCKS5) mode, WARP does NOT route any system traffic (only 127.0.0.1:40000).
+    // Flipping warp_socks_active=false instantly returns all browser traffic to direct without tearing down
+    // the WireGuard tunnel (eliminates Cloudflare's rapid-handshake rate-limit & makes ON/OFF instant!).
+    // Full teardown still runs automatically when RocketOne exits or when switching to system-wide mode.
+    if use_proxy_mode && was_proxy_mode {
+        let snap = {
+            let mut s = state.zapret_status.lock().await;
+            s.phase = ConnectionPhase::Disconnected;
+            s.active_strategy = None;
+            s.latency_ms = None;
+            s.error_message = None;
+            s.clone()
+        };
+        emit_zapret_status(&app, &state).await;
+        push_log(&app, &state, "info", "ZapretOne отключён (трафик браузера напрямую)").await;
+        return Ok(snap);
+    }
+
     {
         let mut s = state.zapret_status.lock().await;
         s.phase = ConnectionPhase::Disconnecting;
     }
     emit_zapret_status(&app, &state).await;
 
-    // Disconnect WARP and stop Zapret service in parallel (no artificial 450ms sleep or extra status poll)
+    // System-wide mode: disconnect WARP and stop Zapret service in parallel
     let cf_installed = cloudflare::is_cloudflare_installed();
     let (_, _) = tokio::join!(
         async {
@@ -1500,6 +1568,7 @@ async fn disconnect_zapret(
         stop_zapret_internal(&state)
     );
 
+    *state.last_zapret_strategy.lock().await = None;
     *state.cached_warp_status.lock().await = Some((Instant::now(), WarpStatus::Disconnected));
     let snap = {
         let mut s = state.zapret_status.lock().await;

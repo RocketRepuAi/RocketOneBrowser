@@ -377,6 +377,40 @@ fn is_service_running() -> bool {
 }
 
 #[cfg(target_os = "windows")]
+fn is_service_stopped() -> bool {
+    Command::new("sc")
+        .args(["query", SERVICE_NAME])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            !o.status.success() || text.contains("STOPPED") || text.contains(": 1 ")
+        })
+        .unwrap_or(true)
+}
+
+#[cfg(target_os = "windows")]
+fn format_sc_error(out: &std::process::Output) -> String {
+    let combined = format!(
+        "{} {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let code = out.status.code().unwrap_or(-1);
+    if code == 1053 || combined.contains("1053") {
+        "Код 1053: драйвер WinDivert или процесс winws2 не успел перезапуститься (повторите попытку или смените стратегию)".to_string()
+    } else if code == 1056 || combined.contains("1056") {
+        "Код 1056: экземпляр службы уже запущен".to_string()
+    } else if code == 1061 || combined.contains("1061") {
+        "Код 1061: служба ещё завершается (STOP_PENDING)".to_string()
+    } else if code == 5 || combined.contains(" 5:") {
+        "Код 5: отказано в доступе".to_string()
+    } else {
+        format!("Код ошибки SC: {code}")
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn is_access_denied(out: &std::process::Output) -> bool {
     let code = out.status.code().unwrap_or(-1);
     if code == 5 {
@@ -415,19 +449,21 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
         let mut need_elevated_setup = !service_exists();
 
         if !need_elevated_setup {
-            // Only stop existing instance if it is actually running (avoids redundant 1-3s delay)
-            if is_service_running() {
-                let stop_out = Command::new("sc")
-                    .args(["stop", SERVICE_NAME])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-                if let Ok(ref o) = stop_out {
-                    if is_access_denied(o) {
-                        need_elevated_setup = true;
+            // Ensure service is completely STOPPED (handles RUNNING and STOP_PENDING states!)
+            if !is_service_stopped() {
+                if is_service_running() {
+                    let stop_out = Command::new("sc")
+                        .args(["stop", SERVICE_NAME])
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output();
+                    if let Ok(ref o) = stop_out {
+                        if is_access_denied(o) {
+                            need_elevated_setup = true;
+                        }
                     }
                 }
                 if !need_elevated_setup {
-                    wait_service_stopped(2500);
+                    wait_service_stopped(3000);
                 }
             }
             if !need_elevated_setup {
@@ -441,36 +477,59 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
                 if is_access_denied(&cfg_out) {
                     need_elevated_setup = true;
                 } else if !cfg_out.status.success() {
-                    let msg = String::from_utf8_lossy(&cfg_out.stdout).trim().to_string();
-                    return Err(format!("Не удалось обновить параметры службы Zapret: {msg}"));
+                    return Err(format!(
+                        "Не удалось обновить параметры службы Zapret ({})",
+                        format_sc_error(&cfg_out)
+                    ));
                 } else {
-                    let start_out = Command::new("sc")
-                        .args(["start", SERVICE_NAME])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output()
-                        .map_err(|e| format!("Ошибка sc start: {e}"))?;
+                    // Retry up to 3 times on transient Error 1053 / 1061 (WinDivert driver still unloading after quick OFF->ON)
+                    let mut last_err = String::new();
+                    for attempt in 0..3 {
+                        let start_out = Command::new("sc")
+                            .args(["start", SERVICE_NAME])
+                            .creation_flags(CREATE_NO_WINDOW)
+                            .output()
+                            .map_err(|e| format!("Ошибка sc start: {e}"))?;
 
-                    if start_out.status.success() {
-                        for _ in 0..10 {
-                            if is_service_running() {
+                        if start_out.status.success() {
+                            for _ in 0..10 {
+                                if is_service_running() {
+                                    return Ok(());
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(150));
+                            }
+                            last_err = "Служба Zapret запустилась, но процесс winws2 сразу завершился. Попробуйте другую стратегию.".to_string();
+                        } else if is_access_denied(&start_out) {
+                            need_elevated_setup = true;
+                            break;
+                        } else {
+                            let code = start_out.status.code().unwrap_or(-1);
+                            let out_txt = String::from_utf8_lossy(&start_out.stdout);
+                            // 1056 = already running
+                            if (code == 1056 || out_txt.contains("1056")) && is_service_running() {
                                 return Ok(());
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(200));
+                            last_err = format!(
+                                "Служба Zapret не запустилась ({})",
+                                format_sc_error(&start_out)
+                            );
                         }
-                        return Err(
-                            "Служба Zapret запустилась, но процесс winws2 сразу завершился. Попробуйте другую стратегию."
-                                .to_string(),
-                        );
+
+                        if attempt < 2 {
+                            // Brief cooldown for WinDivert kernel driver to finish unloading before retry
+                            let _ = Command::new("sc")
+                                .args(["stop", SERVICE_NAME])
+                                .creation_flags(CREATE_NO_WINDOW)
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .status();
+                            wait_service_stopped(1500);
+                            std::thread::sleep(std::time::Duration::from_millis(550));
+                        }
                     }
-                    if is_access_denied(&start_out) {
-                        need_elevated_setup = true;
-                    } else {
-                        let msg = format!(
-                            "{} {}",
-                            String::from_utf8_lossy(&start_out.stdout).trim(),
-                            String::from_utf8_lossy(&start_out.stderr).trim()
-                        );
-                        return Err(format!("Служба Zapret не запустилась: {}", msg.trim()));
+
+                    if !need_elevated_setup {
+                        return Err(last_err);
                     }
                 }
             }

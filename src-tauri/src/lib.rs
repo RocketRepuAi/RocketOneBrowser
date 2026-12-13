@@ -299,6 +299,8 @@ async fn measure_connectivity(test_url: &str) -> Result<u64, String> {
 
 async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    let mut disconnected_streak: u8 = 0;
+    let mut last_reissue = Instant::now() - Duration::from_secs(10);
     while Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
             return Err("Отменено пользователем".to_string());
@@ -311,7 +313,18 @@ async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Resu
             WarpStatus::NotInstalled => {
                 return Err("Cloudflare One Client не установлен".to_string());
             }
-            _ => {}
+            WarpStatus::Disconnected => {
+                disconnected_streak = disconnected_streak.saturating_add(1);
+                // If WARP raced with a prior disconnect teardown and settled in Disconnected, kick connect() again!
+                if disconnected_streak >= 2 && last_reissue.elapsed() >= Duration::from_secs(3) {
+                    disconnected_streak = 0;
+                    last_reissue = Instant::now();
+                    let _ = tokio::task::spawn_blocking(cloudflare::connect).await;
+                }
+            }
+            _ => {
+                disconnected_streak = 0;
+            }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }

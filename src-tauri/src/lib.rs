@@ -301,6 +301,10 @@ async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Resu
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let mut disconnected_streak: u8 = 0;
     let mut last_reissue = Instant::now() - Duration::from_secs(10);
+    let mut connecting_since: Option<Instant> = None;
+    let mut did_bounce_connecting = false;
+    let mut last_status = WarpStatus::Disconnected;
+
     while Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
             return Err("Отменено пользователем".to_string());
@@ -308,12 +312,15 @@ async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Resu
         let status = tokio::task::spawn_blocking(cloudflare::get_status)
             .await
             .unwrap_or(WarpStatus::Disconnected);
+        last_status = status.clone();
+
         match status {
             WarpStatus::Connected => return Ok(()),
             WarpStatus::NotInstalled => {
                 return Err("Cloudflare One Client не установлен".to_string());
             }
             WarpStatus::Disconnected => {
+                connecting_since = None;
                 disconnected_streak = disconnected_streak.saturating_add(1);
                 // If WARP raced with a prior disconnect teardown and settled in Disconnected, kick connect() again!
                 if disconnected_streak >= 2 && last_reissue.elapsed() >= Duration::from_secs(3) {
@@ -322,13 +329,33 @@ async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Resu
                     let _ = tokio::task::spawn_blocking(cloudflare::connect).await;
                 }
             }
+            WarpStatus::Connecting => {
+                disconnected_streak = 0;
+                let since = *connecting_since.get_or_insert_with(Instant::now);
+                // After rapid OFF->ON cycles, Cloudflare WARP daemon can wedge in Connecting on a stale UDP socket.
+                // A single clean disconnect -> 350ms -> connect bounce resets the handshake immediately.
+                if !did_bounce_connecting && since.elapsed() >= Duration::from_secs(6) {
+                    did_bounce_connecting = true;
+                    connecting_since = None;
+                    let _ = tokio::task::spawn_blocking(|| {
+                        let _ = cloudflare::disconnect();
+                        std::thread::sleep(Duration::from_millis(350));
+                        let _ = cloudflare::connect();
+                    })
+                    .await;
+                }
+            }
             _ => {
                 disconnected_streak = 0;
+                connecting_since = None;
             }
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Err("Таймаут подключения Cloudflare One Client".to_string())
+    Err(format!(
+        "Таймаут подключения Cloudflare One Client (статус: {:?})",
+        last_status
+    ))
 }
 
 // ==================== Config & Environment ====================

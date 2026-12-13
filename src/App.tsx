@@ -186,7 +186,7 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.5.2");
+  const [appVersion, setAppVersion] = useState("0.5.3");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
@@ -609,20 +609,38 @@ export function App() {
   }, []);
 
   const handleConnectZapret = async () => {
+    setZapretStatus((prev) => ({
+      ...prev,
+      phase: "startingZapret",
+      errorMessage: null,
+    }));
     try {
-      await connectZapret(config.selectedStrategy);
-      await refreshAll();
-    } catch {
-      await refreshAll();
+      const snap = await connectZapret(config.selectedStrategy);
+      setZapretStatus(snap);
+    } catch (err) {
+      setZapretStatus((prev) => ({
+        ...prev,
+        phase: "error",
+        errorMessage: String(err),
+      }));
     }
   };
 
   const handleDisconnectZapret = async () => {
+    setZapretStatus((prev) => ({
+      ...prev,
+      phase: "disconnecting",
+      errorMessage: null,
+    }));
     try {
-      await disconnectZapret();
-      await refreshAll();
-    } catch {
-      await refreshAll();
+      const snap = await disconnectZapret();
+      setZapretStatus(snap);
+    } catch (err) {
+      setZapretStatus((prev) => ({
+        ...prev,
+        phase: "disconnected",
+        errorMessage: String(err),
+      }));
     }
   };
 

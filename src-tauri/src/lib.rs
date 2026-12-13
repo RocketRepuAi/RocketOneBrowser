@@ -118,6 +118,8 @@ pub struct AppState {
     pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
     pub active_embedded_profile: Mutex<Option<String>>,
     pub zapret_status: Mutex<ZapretStatusSnapshot>,
+    pub zapret_op_lock: Mutex<()>,
+    pub last_warp_mode: Mutex<Option<String>>,
     pub cached_warp_status: Mutex<Option<(Instant, WarpStatus)>>,
     pub logs: Mutex<Vec<LogEntry>>,
     pub cancel_probe: Arc<AtomicBool>,
@@ -156,6 +158,8 @@ impl AppState {
                 error_message: None,
                 warp_status: WarpStatus::Disconnected,
             }),
+            zapret_op_lock: Mutex::new(()),
+            last_warp_mode: Mutex::new(None),
             cached_warp_status: Mutex::new(None),
             logs: Mutex::new(Vec::new()),
             cancel_probe: Arc::new(AtomicBool::new(false)),
@@ -309,7 +313,7 @@ async fn wait_for_warp_connected(timeout_secs: u64, cancel: &AtomicBool) -> Resu
             }
             _ => {}
         }
-        tokio::time::sleep(Duration::from_millis(600)).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
     Err("Таймаут подключения Cloudflare One Client".to_string())
 }
@@ -1224,9 +1228,12 @@ async fn install_or_update_camoufox(
 
 #[tauri::command]
 async fn get_zapret_status(state: State<'_, AppState>) -> Result<ZapretStatusSnapshot, String> {
-    let mut snap = state.zapret_status.lock().await;
-    snap.warp_status = cloudflare::get_status();
-    Ok(snap.clone())
+    // Non-blocking fast path: NEVER spawn warp-cli synchronously while holding zapret_status lock!
+    let mut snap = state.zapret_status.lock().await.clone();
+    if let Some((_, cached)) = state.cached_warp_status.lock().await.as_ref() {
+        snap.warp_status = cached.clone();
+    }
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1235,6 +1242,7 @@ async fn connect_zapret(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ZapretStatusSnapshot, String> {
+    let _op_guard = state.zapret_op_lock.lock().await;
     state.cancel_probe.store(false, Ordering::Relaxed);
 
     if !zapret::is_zapret_installed() {
@@ -1265,7 +1273,7 @@ async fn connect_zapret(
     emit_zapret_status(&app, &state).await;
     push_log(&app, &state, "info", format!("Запуск Zapret ({chosen})...")).await;
 
-    stop_zapret_internal(&state).await;
+    // start_zapret_service already stops the service if running — no redundant stop_zapret_internal!
     let strat_clone = chosen.clone();
     let cfg_clone = cfg.clone();
     let start_res = tokio::task::spawn_blocking(move || {
@@ -1292,7 +1300,8 @@ async fn connect_zapret(
         "Служба Zapret запущена — подключение Cloudflare One…",
     )
     .await;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    // Brief settle window for WinDivert filter attachment (350ms instead of 1200ms)
+    tokio::time::sleep(Duration::from_millis(350)).await;
 
     {
         let mut s = state.zapret_status.lock().await;
@@ -1306,7 +1315,21 @@ async fn connect_zapret(
     } else {
         cfg.cloudflare_mode.clone()
     };
+    let already_configured = state
+        .last_warp_mode
+        .lock()
+        .await
+        .as_deref()
+        == Some(cf_mode.as_str());
+    let cf_mode_for_cache = cf_mode.clone();
+
     let cf_connect_res = tokio::task::spawn_blocking(move || {
+        if already_configured {
+            // Fast path: registration/mode/port already configured in this session — just connect!
+            if let Ok(ok) = cloudflare::connect() {
+                return Ok(ok);
+            }
+        }
         let _ = cloudflare::ensure_registered();
         let _ = cloudflare::set_mode(&cf_mode);
         if use_proxy_mode {
@@ -1319,6 +1342,7 @@ async fn connect_zapret(
 
     if let Err(err) = cf_connect_res {
         state.warp_socks_active.store(false, Ordering::Relaxed);
+        *state.last_warp_mode.lock().await = None;
         push_log(
             &app,
             &state,
@@ -1338,6 +1362,7 @@ async fn connect_zapret(
 
     if let Err(err) = wait_for_warp_connected(15, &state.cancel_probe).await {
         state.warp_socks_active.store(false, Ordering::Relaxed);
+        *state.last_warp_mode.lock().await = None;
         push_log(
             &app,
             &state,
@@ -1345,25 +1370,27 @@ async fn connect_zapret(
             format!("Cloudflare One не подключился: {err}"),
         )
         .await;
-        let _ = tokio::task::spawn_blocking(cloudflare::disconnect).await;
-        stop_zapret_internal(&state).await;
-        let warp_now = tokio::task::spawn_blocking(cloudflare::get_status)
-            .await
-            .unwrap_or(WarpStatus::Disconnected);
+        let _ = tokio::join!(
+            tokio::task::spawn_blocking(cloudflare::disconnect),
+            stop_zapret_internal(&state)
+        );
         {
             let mut s = state.zapret_status.lock().await;
             s.phase = ConnectionPhase::Error;
             s.error_message = Some(err.clone());
-            s.warp_status = warp_now;
+            s.warp_status = WarpStatus::Disconnected;
         }
+        *state.cached_warp_status.lock().await = Some((Instant::now(), WarpStatus::Disconnected));
         emit_zapret_status(&app, &state).await;
         return Err(err);
     }
 
+    // Remember configured mode so subsequent ON/OFF toggles skip 3 redundant warp-cli calls!
+    *state.last_warp_mode.lock().await = Some(cf_mode_for_cache);
     // Activate live local SOCKS5 routing for all open RocketOne browser profiles (zero restart needed!)
     state.warp_socks_active.store(use_proxy_mode, Ordering::Relaxed);
+    *state.cached_warp_status.lock().await = Some((Instant::now(), WarpStatus::Connected));
 
-    let latency = measure_connectivity(&cfg.test_url).await.ok();
     push_log(
         &app,
         &state,
@@ -1376,16 +1403,35 @@ async fn connect_zapret(
     )
     .await;
 
+    // Emit Connected IMMEDIATELY so the UI never stalls 3-5s waiting for measure_connectivity!
     let snap = {
         let mut s = state.zapret_status.lock().await;
         s.phase = ConnectionPhase::Connected;
         s.active_strategy = Some(chosen);
-        s.latency_ms = latency;
+        s.latency_ms = None;
         s.error_message = None;
         s.warp_status = WarpStatus::Connected;
         s.clone()
     };
     emit_zapret_status(&app, &state).await;
+
+    // Measure connectivity latency asynchronously in the background
+    let app_bg = app.clone();
+    let test_url_bg = cfg.test_url.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Ok(ms) = measure_connectivity(&test_url_bg).await {
+            if let Some(st) = app_bg.try_state::<AppState>() {
+                let mut s = st.zapret_status.lock().await;
+                if s.phase == ConnectionPhase::Connected {
+                    s.latency_ms = Some(ms);
+                    let updated = s.clone();
+                    drop(s);
+                    let _ = app_bg.emit("zapret-status-changed", &updated);
+                }
+            }
+        }
+    });
+
     Ok(snap)
 }
 
@@ -1394,6 +1440,7 @@ async fn disconnect_zapret(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ZapretStatusSnapshot, String> {
+    let _op_guard = state.zapret_op_lock.lock().await;
     state.cancel_probe.store(true, Ordering::Relaxed);
     state.warp_socks_active.store(false, Ordering::Relaxed);
     {
@@ -1402,22 +1449,25 @@ async fn disconnect_zapret(
     }
     emit_zapret_status(&app, &state).await;
 
-    if cloudflare::is_cloudflare_installed() {
-        let _ = tokio::task::spawn_blocking(cloudflare::disconnect).await;
-        tokio::time::sleep(Duration::from_millis(450)).await;
-    }
-    stop_zapret_internal(&state).await;
+    // Disconnect WARP and stop Zapret service in parallel (no artificial 450ms sleep or extra status poll)
+    let cf_installed = cloudflare::is_cloudflare_installed();
+    let (_, _) = tokio::join!(
+        async {
+            if cf_installed {
+                let _ = tokio::task::spawn_blocking(cloudflare::disconnect).await;
+            }
+        },
+        stop_zapret_internal(&state)
+    );
 
-    let warp_now = tokio::task::spawn_blocking(cloudflare::get_status)
-        .await
-        .unwrap_or(WarpStatus::Disconnected);
+    *state.cached_warp_status.lock().await = Some((Instant::now(), WarpStatus::Disconnected));
     let snap = {
         let mut s = state.zapret_status.lock().await;
         s.phase = ConnectionPhase::Disconnected;
         s.active_strategy = None;
         s.latency_ms = None;
         s.error_message = None;
-        s.warp_status = warp_now;
+        s.warp_status = WarpStatus::Disconnected;
         s.clone()
     };
     emit_zapret_status(&app, &state).await;

@@ -353,13 +353,13 @@ fn wait_service_stopped(timeout_ms: u64) {
         match out {
             Ok(o) => {
                 let text = String::from_utf8_lossy(&o.stdout);
-                if text.contains("STOPPED") || !o.status.success() {
+                if text.contains("STOPPED") || text.contains(": 1 ") || !o.status.success() {
                     return;
                 }
             }
             Err(_) => return,
         }
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::thread::sleep(std::time::Duration::from_millis(80));
     }
 }
 
@@ -415,19 +415,22 @@ pub fn start_zapret_service(strategy_name: &str, cfg: &AppConfig) -> Result<(), 
         let mut need_elevated_setup = !service_exists();
 
         if !need_elevated_setup {
-            // Stop existing instance and wait until fully STOPPED so WinDivert unloads cleanly
-            let stop_out = Command::new("sc")
-                .args(["stop", SERVICE_NAME])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            if let Ok(ref o) = stop_out {
-                if is_access_denied(o) {
-                    need_elevated_setup = true;
+            // Only stop existing instance if it is actually running (avoids redundant 1-3s delay)
+            if is_service_running() {
+                let stop_out = Command::new("sc")
+                    .args(["stop", SERVICE_NAME])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                if let Ok(ref o) = stop_out {
+                    if is_access_denied(o) {
+                        need_elevated_setup = true;
+                    }
+                }
+                if !need_elevated_setup {
+                    wait_service_stopped(2500);
                 }
             }
             if !need_elevated_setup {
-                wait_service_stopped(4000);
-
                 // Update strategy binPath directly via Rust Command (proper Win32 argv quoting, ZERO UAC)
                 let cfg_out = Command::new("sc")
                     .args(["config", SERVICE_NAME, "binPath=", &bin_path])
@@ -565,13 +568,16 @@ pub fn stop_zapret_service() {
     #[cfg(target_os = "windows")]
     {
         if service_exists() {
+            if !is_service_running() {
+                return;
+            }
             let _ = Command::new("sc")
                 .args(["stop", SERVICE_NAME])
                 .creation_flags(CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            wait_service_stopped(3000);
+            wait_service_stopped(2500);
             return;
         }
         for exe in ["winws2.exe", "winws.exe"] {

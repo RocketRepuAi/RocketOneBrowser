@@ -225,8 +225,10 @@ function SearchableCombobox({
   }, [options, query, open]);
 
   return (
-    <div className="relative">
-      <label className="block text-xs text-zinc-400 mb-1">{label}</label>
+    <div className="relative min-w-0">
+      <label className="block text-xs text-zinc-400 mb-1 truncate" title={label}>
+        {label}
+      </label>
       <input
         type="text"
         value={open ? query : value}
@@ -244,7 +246,7 @@ function SearchableCombobox({
           if (!open) setOpen(true);
         }}
         placeholder={placeholder}
-        className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none"
+        className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-sm text-white outline-none"
       />
       {open && (
         <div className="absolute left-0 right-0 top-full mt-1 max-h-52 overflow-y-auto rounded-xl bg-[#111419] border border-zinc-700 shadow-2xl z-50 py-1">
@@ -858,16 +860,16 @@ export function ProfilesView({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <SearchableCombobox
-                label="Часовой пояс (поиск по UTC / городу)"
+                label="Часовой пояс (UTC / город)"
                 value={timezone}
                 onChange={setTimezone}
                 options={timezoneOptions}
                 placeholder="Например: -1, +3, Tokyo..."
               />
               <SearchableCombobox
-                label="Язык (поиск или свой код)"
+                label="Язык (код / поиск)"
                 value={language}
                 onChange={setLanguage}
                 options={LANGUAGE_OPTIONS}
@@ -1105,9 +1107,9 @@ export function ProfilesView({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-3 items-end">
               <SearchableCombobox
-                label="Часовой пояс (поиск по UTC / городу)"
+                label="Часовой пояс (UTC / город)"
                 value={editingProfile.fingerprint.timezone || ""}
                 onChange={(val) =>
                   setEditingProfile({
@@ -1122,7 +1124,7 @@ export function ProfilesView({
                 placeholder="Например: -1, +3, Tokyo..."
               />
               <SearchableCombobox
-                label="Язык (поиск или свой код)"
+                label="Язык (код / поиск)"
                 value={editingProfile.fingerprint.language || ""}
                 onChange={(val) =>
                   setEditingProfile({

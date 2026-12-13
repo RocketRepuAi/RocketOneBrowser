@@ -9,12 +9,14 @@ import type {
   BrowserProfile,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
+  CatalogExtension,
   DeletedProfileEntry,
   EnvironmentStatus,
   GxTelemetry,
   LogEntry,
   ProbeProgressPayload,
   ProbeResult,
+  ProxyCheckResult,
   ZapretReleaseInfo,
   ZapretStatusSnapshot,
 } from "./types";
@@ -248,5 +250,22 @@ export const windowClose = () => invoke<void>("window_close");
 export const windowStartDragging = () => invoke<void>("window_start_dragging");
 export const getStartupFlags = () =>
   invoke<[boolean, boolean]>("get_startup_flags");
+
+// Power Tools: Proxy Geo-Check, Chrome Bookmarks, Cookies, 1-Click Extensions
+export const checkProxyGeo = (proxyUrl: string) =>
+  invoke<ProxyCheckResult>("check_proxy_geo", { proxyUrl });
+export const importChromeBookmarks = () =>
+  invoke<string>("import_chrome_bookmarks");
+export const importProfileCookies = (profileId: string, rawCookies: string) =>
+  invoke<number>("import_profile_cookies", { profileId, rawCookies });
+export const exportProfileCookies = (profileId: string) =>
+  invoke<string>("export_profile_cookies", { profileId });
+export const listExtensionsCatalog = () =>
+  invoke<CatalogExtension[]>("list_extensions_catalog");
+export const installCatalogExtension = (slug: string, profileId?: string | null) =>
+  invoke<string>("install_catalog_extension", { slug, profileId: profileId ?? null });
+export const uninstallCatalogExtension = (slug: string, profileId?: string | null) =>
+  invoke<string>("uninstall_catalog_extension", { slug, profileId: profileId ?? null });
+
 
 

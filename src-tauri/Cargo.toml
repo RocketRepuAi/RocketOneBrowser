@@ -1,6 +1,6 @@
 [package]
 name = "rocket-one"
-version = "0.5.7"
+version = "0.6.0"
 description = "RocketOne — Anti-detect profile browser powered by Camoufox, GX Control, and built-in Zapret + Cloudflare One"
 authors = ["RocketOne"]
 edition = "2021"
@@ -19,7 +19,7 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "socks"] }
 zip = "2"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"

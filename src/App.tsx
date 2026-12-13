@@ -7,7 +7,9 @@ import {
   Layers,
   Minus,
   Palette,
+  Puzzle,
   Rocket,
+  Search,
   Shield,
   Square,
   Terminal,
@@ -41,6 +43,7 @@ import {
   getStartupFlags,
   getZapretStatus,
   hideAllEmbedded,
+  importChromeBookmarks,
   isTauri,
   launchProfile,
   onActiveBrowserChanged,
@@ -74,6 +77,8 @@ import {
   windowToggleMaximize,
 } from "./api";
 import { AutomationView } from "./components/AutomationView";
+import { CommandPalette } from "./components/CommandPalette";
+import { ExtensionsView } from "./components/ExtensionsView";
 import { GxControlView } from "./components/GxControlView";
 import { LogsUpdatesView } from "./components/LogsUpdatesView";
 import { ProfilesView } from "./components/ProfilesView";
@@ -102,6 +107,7 @@ type TabId =
   | "browser"
   | "profiles"
   | "automation"
+  | "extensions"
   | "gx"
   | "zapret"
   | "themes"
@@ -186,9 +192,10 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.5.7");
+  const [appVersion, setAppVersion] = useState("0.6.0");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
+  const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
   const [activeBrowserId, setActiveBrowserId] = useState<string | null>(null);
   const [lastProfileId, setLastProfileId] = useState<string>(DEFAULT_BROWSER_ID);
   const [appRelease, setAppRelease] = useState<AppReleaseInfo | null>(null);
@@ -706,6 +713,7 @@ export function App() {
       icon: Workflow,
       dot: Boolean(automationProgress?.running || recordingScenarioId),
     },
+    { id: "extensions", label: "Расширения", icon: Puzzle },
     { id: "gx", label: "GX Control", icon: Gauge },
     { id: "zapret", label: "ZapretOne", icon: Shield, dot: isZapretConnected },
     { id: "themes", label: "Темы и фон", icon: Palette },
@@ -776,11 +784,19 @@ export function App() {
     }
   }, [handleStartRecording, handleStopRecording]);
 
+  const openCommandPalette = useCallback(() => {
+    setCmdPaletteOpen(true);
+    if (isTauri()) hideAllEmbedded().catch(() => {});
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "F8" && !e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         handleF8Hotkey();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openCommandPalette();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -796,7 +812,7 @@ export function App() {
       window.removeEventListener("keydown", onKey);
       if (unlisten) unlisten();
     };
-  }, [handleF8Hotkey]);
+  }, [handleF8Hotkey, openCommandPalette]);
 
   const handleToggleProfileMenu = () => {
     if (!isTauri()) return;
@@ -874,6 +890,16 @@ export function App() {
               Запись · {recordedCount} ш. · Стоп (F8)
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={openCommandPalette}
+            className="px-2 py-1 rounded-md text-[11px] font-medium transition cursor-pointer flex items-center gap-1 border bg-zinc-900/90 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border-zinc-800"
+            title="Быстрый поиск и команды (Ctrl+K)"
+          >
+            <Search className="w-3 h-3" />
+            <span className="hidden xl:inline text-[10px] text-zinc-500">Ctrl+K</span>
+          </button>
 
           {/* Floating Profile & Mode Switcher (never dims or hides browser) */}
           <button
@@ -1117,6 +1143,8 @@ export function App() {
               onStopRecording={handleStopRecording}
               onLaunchProfile={handleLaunchProfile}
             />
+          ) : tab === "extensions" ? (
+            <ExtensionsView profiles={profiles} onRefreshLogs={refreshAll} />
           ) : tab === "gx" ? (
             <GxControlView
               config={config}
@@ -1167,6 +1195,39 @@ export function App() {
           )}
         </main>
       </div>
+
+      <CommandPalette
+        open={cmdPaletteOpen}
+        onClose={() => {
+          setCmdPaletteOpen(false);
+          if (tab === "browser" && isTauri()) {
+            focusEmbeddedProfile(lastProfileId).catch(() => {});
+          }
+        }}
+        profiles={profiles}
+        runningIds={runningIds}
+        automations={automations}
+        isZapretConnected={isZapretConnected}
+        onOpenProfile={(pid) => {
+          handleSwitchToProfile(pid);
+        }}
+        onToggleZapret={() => {
+          if (isZapretConnected) handleDisconnectZapret();
+          else handleConnectZapret();
+        }}
+        onRunAutomation={(scId) => {
+          if (isTauri()) runAutomation(scId).catch(() => {});
+        }}
+        onNavigate={(nextTab) => {
+          setShowWizard(false);
+          setActiveBrowserId(null);
+          setTab((nextTab === "theme" ? "themes" : nextTab) as TabId);
+          if (isTauri()) hideAllEmbedded().catch(() => {});
+        }}
+        onImportChromeBookmarks={() => {
+          if (isTauri()) importChromeBookmarks().then(() => refreshAll()).catch(() => {});
+        }}
+      />
     </div>
   );
 }

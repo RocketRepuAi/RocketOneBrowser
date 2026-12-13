@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Cpu, HardDrive, Wifi } from "lucide-react";
+import { ArrowDown, ArrowUp, Cpu, HardDrive, Moon, Wifi } from "lucide-react";
 import type { AppConfig, GxTelemetry } from "../types";
 
 interface GxControlViewProps {
@@ -218,6 +218,50 @@ export function GxControlView({
           <p className="text-[11px] text-zinc-500">
             Ограничение CPU применяется к новым запускаемым окнам Camoufox на уровне ядра Windows.
           </p>
+        </div>
+
+        {/* Auto-Sleep Hibernation Card */}
+        <div className="p-5 rounded-2xl bg-[#121418]/90 border border-zinc-800 space-y-3 lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Moon className="w-4 h-4 gx-accent-text" />
+              <div>
+                <div className="text-sm font-semibold text-white">
+                  Автоусыпление фоновых профилей (Auto-Sleep)
+                </div>
+                <div className="text-[11px] text-zinc-400">
+                  Выгружает неактивные профили из ОЗУ (экономия 300–600 МБ на профиль) с сохранением всех вкладок
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {[
+                { label: "Выкл", value: 0 },
+                { label: "10 мин", value: 10 },
+                { label: "20 мин", value: 20 },
+                { label: "30 мин", value: 30 },
+                { label: "60 мин", value: 60 },
+              ].map((opt) => {
+                const current = config.profileSleepMinutes ?? 20;
+                const active = current === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => patch({ profileSleepMinutes: opt.value })}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                      active
+                        ? "gx-accent-bg text-[#0b0c0e] font-semibold"
+                        : "bg-zinc-800/90 text-zinc-300 hover:bg-zinc-700"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
     </div>

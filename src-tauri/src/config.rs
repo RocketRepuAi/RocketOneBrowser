@@ -130,6 +130,9 @@ pub struct AppConfig {
     pub minimize_to_tray: bool,
     #[serde(default)]
     pub startup_boost: bool,
+    /// Auto-sleep idle background profiles after N minutes (0 = disabled)
+    #[serde(default = "default_profile_sleep_minutes")]
+    pub profile_sleep_minutes: u32,
     #[serde(default)]
     pub last_active_profile_id: Option<String>,
     pub auto_connect_zapret: bool,
@@ -148,6 +151,10 @@ pub struct AppConfig {
     pub window_x: Option<i32>,
     #[serde(default)]
     pub window_y: Option<i32>,
+}
+
+fn default_profile_sleep_minutes() -> u32 {
+    20
 }
 
 impl Default for AppConfig {
@@ -172,6 +179,7 @@ impl Default for AppConfig {
             test_url: "https://discord.com/api/v10/gateway".to_string(),
             minimize_to_tray: true,
             startup_boost: false,
+            profile_sleep_minutes: 20,
             last_active_profile_id: None,
             auto_connect_zapret: false,
             installed_zapret_version: None,

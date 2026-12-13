@@ -67,6 +67,51 @@ pub fn is_camoufox_installed() -> bool {
     find_camoufox_exe().is_some()
 }
 
+/// Extracts major.minor version (e.g. "159.0") from installed Camoucat/Camoufox tag (e.g. "v159.0-beta.46").
+pub fn extract_engine_version(tag: Option<&str>) -> String {
+    if let Some(raw) = tag {
+        let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+        let digits: String = trimmed
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let mut parts = digits.split('.').filter(|s| !s.is_empty());
+        if let Some(major) = parts.next() {
+            if major.parse::<u32>().is_ok() {
+                let minor = parts.next().unwrap_or("0");
+                return format!("{major}.{minor}");
+            }
+        }
+    }
+    "159.0".to_string()
+}
+
+/// Rewrites `rv:<ver>` and `Firefox/<ver>` inside a User-Agent string to match the actual installed engine version.
+pub fn sync_ua_to_engine(ua: &str, engine_ver: &str) -> String {
+    let mut out = ua.to_string();
+    if let Some(idx) = out.find("rv:") {
+        let start = idx + 3;
+        let end = out[start..]
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .map(|o| start + o)
+            .unwrap_or(out.len());
+        if end > start {
+            out.replace_range(start..end, engine_ver);
+        }
+    }
+    if let Some(idx) = out.find("Firefox/") {
+        let start = idx + 8;
+        let end = out[start..]
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .map(|o| start + o)
+            .unwrap_or(out.len());
+        if end > start {
+            out.replace_range(start..end, engine_ver);
+        }
+    }
+    out
+}
+
 pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
     let mut rng = rand::thread_rng();
     let resolutions = [
@@ -91,7 +136,7 @@ pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
             let (vendor, renderer) = renderers[rng.gen_range(0..renderers.len())];
             ProfileFingerprint {
                 os_preset: "macos".to_string(),
-                user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:135.0) Gecko/20100101 Firefox/135.0".to_string(),
+                user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:159.0) Gecko/20100101 Firefox/159.0".to_string(),
                 platform: "MacIntel".to_string(),
                 screen_width: sw,
                 screen_height: sh,
@@ -111,7 +156,7 @@ pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
             let (vendor, renderer) = renderers[rng.gen_range(0..renderers.len())];
             ProfileFingerprint {
                 os_preset: "linux".to_string(),
-                user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:135.0) Gecko/20100101 Firefox/135.0".to_string(),
+                user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0".to_string(),
                 platform: "Linux x86_64".to_string(),
                 screen_width: sw,
                 screen_height: sh,
@@ -145,7 +190,7 @@ pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
             let (vendor, renderer) = renderers[rng.gen_range(0..renderers.len())];
             ProfileFingerprint {
                 os_preset: "windows".to_string(),
-                user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0".to_string(),
+                user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0".to_string(),
                 platform: "Win32".to_string(),
                 screen_width: sw,
                 screen_height: sh,
@@ -531,6 +576,8 @@ user_pref("network.dnsCacheExpiration", 3600);
 user_pref("toolkit.telemetry.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
 user_pref("extensions.pocket.enabled", false);
+user_pref("extensions.autoDisableScopes", 0);
+user_pref("extensions.enabledScopes", 15);
 user_pref("app.normandy.enabled", false);
 user_pref("browser.newtabpage.activity-stream.telemetry", false);
 user_pref("browser.newtabpage.activity-stream.feeds.telemetry", false);
@@ -608,11 +655,89 @@ try {{
         if (!subject.__rocketOneAutoStarted) {{
           subject.__rocketOneAutoStarted = true;
           subject.setTimeout(() => startRocketOneAutomationAgent(subject), 3000);
+          subject.setTimeout(() => syncRocketOneCookies(subject), 3500);
+          subject.addEventListener("unload", () => {{ try {{ exportRocketOneCookiesNow(); }} catch (e) {{}} }}, {{ once: true }});
         }}
       }}, {{ once: true }});
     }} catch (e) {{}}
   }}, "chrome-document-global-created");
 }} catch (e) {{}}
+
+async function syncRocketOneCookies(win) {{
+  try {{
+    const profDir = Services.dirsvc.get("ProfD", Ci.nsIFile).path;
+    const sep = profDir.includes("\\") ? "\\" : "/";
+    const importPath = profDir + sep + "rocketone_cookies_import.json";
+    if (await win.IOUtils.exists(importPath)) {{
+      const raw = await win.IOUtils.readUTF8(importPath);
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {{
+        const nowSec = Math.floor(Date.now() / 1000);
+        for (const c of list) {{
+          try {{
+            const expiry = typeof c.expirationDate === "number" && c.expirationDate > nowSec
+              ? Math.floor(c.expirationDate)
+              : nowSec + 86400 * 365;
+            const isSession = !c.expirationDate;
+            Services.cookies.add(
+              String(c.domain || ""),
+              String(c.path || "/"),
+              String(c.name || ""),
+              String(c.value || ""),
+              !!c.secure,
+              !!c.httpOnly,
+              isSession,
+              expiry,
+              {{}},
+              Ci.nsICookie.SAMESITE_LAX,
+              Ci.nsICookie.SCHEME_HTTPS
+            );
+          }} catch (e) {{}}
+        }}
+      }}
+      await win.IOUtils.remove(importPath, {{ ignoreAbsent: true }});
+    }}
+    await exportRocketOneCookiesAsync(win);
+  }} catch (e) {{}}
+}}
+
+function collectCookiesJson() {{
+  const out = [];
+  for (const c of Services.cookies.cookies) {{
+    out.push({{
+      domain: c.host,
+      name: c.name,
+      value: c.value,
+      path: c.path,
+      secure: c.isSecure,
+      httpOnly: c.isHttpOnly,
+      expirationDate: c.isSession ? null : c.expiry
+    }});
+  }}
+  return JSON.stringify(out, null, 2);
+}}
+
+async function exportRocketOneCookiesAsync(win) {{
+  try {{
+    const profDir = Services.dirsvc.get("ProfD", Ci.nsIFile).path;
+    const sep = profDir.includes("\\") ? "\\" : "/";
+    const exportPath = profDir + sep + "rocketone_cookies_export.json";
+    await win.IOUtils.writeUTF8(exportPath, collectCookiesJson());
+  }} catch (e) {{}}
+}}
+
+function exportRocketOneCookiesNow() {{
+  try {{
+    const file = Services.dirsvc.get("ProfD", Ci.nsIFile);
+    file.append("rocketone_cookies_export.json");
+    const fos = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
+    fos.init(file, 0x02 | 0x08 | 0x20, 0o644, 0);
+    const conv = Cc["@mozilla.org/intl/converter-output-stream;1"].createInstance(Ci.nsIConverterOutputStream);
+    conv.init(fos, "UTF-8");
+    conv.writeString(collectCookiesJson());
+    conv.close();
+  }} catch (e) {{}}
+}}
 
 function startRocketOneAutomationAgent(win) {{
   let profileId = "";
@@ -1130,9 +1255,11 @@ pub fn launch_camoufox_profile(
     let (pdir, speeddial_url) = prepare_profile_files(profile, cfg, local_proxy_port)?;
     install_camoufox_autoconfig(&exe, &speeddial_url);
     let fp = &profile.fingerprint;
+    let engine_ver = extract_engine_version(cfg.installed_camoufox_version.as_deref());
+    let synced_ua = sync_ua_to_engine(&fp.user_agent, &engine_ver);
 
     let camou_config = serde_json::json!({
-        "navigator.userAgent": fp.user_agent,
+        "navigator.userAgent": synced_ua,
         "navigator.platform": fp.platform,
         "navigator.hardwareConcurrency": fp.cpu_cores,
         "navigator.language": fp.language,

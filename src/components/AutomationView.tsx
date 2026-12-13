@@ -723,7 +723,37 @@ export function AutomationView({
                 </div>
 
                 <div className="flex items-center gap-2 ml-auto">
-                  <span className="text-zinc-500">Повторов:</span>
+                  <label className="flex items-center gap-1.5 text-zinc-400 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.scheduleEnabled)}
+                      onChange={(e) =>
+                        updateDraft({
+                          scheduleEnabled: e.target.checked,
+                          scheduleMinutes: draft.scheduleMinutes || 60,
+                        })
+                      }
+                      className="accent-[var(--accent)] cursor-pointer"
+                    />
+                    <span>Таймер</span>
+                  </label>
+                  {draft.scheduleEnabled && (
+                    <select
+                      value={draft.scheduleMinutes || 60}
+                      onChange={(e) =>
+                        updateDraft({ scheduleMinutes: Number(e.target.value) || 60 })
+                      }
+                      className="bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1 text-[11px] text-zinc-200 outline-none"
+                    >
+                      <option value={15}>каждые 15 мин</option>
+                      <option value={30}>каждые 30 мин</option>
+                      <option value={60}>каждый 1 час</option>
+                      <option value={120}>каждые 2 часа</option>
+                      <option value={360}>каждые 6 часов</option>
+                    </select>
+                  )}
+
+                  <span className="text-zinc-500 ml-1">Повторов:</span>
                   <input
                     type="number"
                     min={1}
@@ -741,6 +771,79 @@ export function AutomationView({
                   />
                 </div>
               </div>
+
+              {/* Batch profiles & CSV/TXT variables (collapsible) */}
+              <details className="rounded-xl bg-[#0e1116] border border-zinc-800/80 px-3.5 py-2 text-xs">
+                <summary className="cursor-pointer select-none text-zinc-300 font-medium flex items-center justify-between">
+                  <span>
+                    Пакетный запуск и переменные CSV/TXT
+                    {(draft.targetProfileIds?.length || 0) > 0 && (
+                      <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded gx-accent-soft gx-accent-text">
+                        Профилей: {draft.targetProfileIds?.length}
+                      </span>
+                    )}
+                    {draft.variablesCsv?.trim() && (
+                      <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300">
+                        CSV активен
+                      </span>
+                    )}
+                  </span>
+                </summary>
+                <div className="mt-3 space-y-3 pt-2 border-t border-zinc-800/70">
+                  <div>
+                    <div className="text-[11px] text-zinc-400 mb-1.5">
+                      Пакетный запуск сразу на нескольких профилях (если пусто — используется один выбранный профиль выше):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { id: DEFAULT_BROWSER_ID, name: "Без профиля" },
+                        ...profiles.map((p) => ({ id: p.id, name: p.name })),
+                      ].map((item) => {
+                        const selected = (draft.targetProfileIds || []).includes(item.id);
+                        const isOpen = runningProfileIds.includes(item.id);
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              const prev = draft.targetProfileIds || [];
+                              const next = selected
+                                ? prev.filter((x) => x !== item.id)
+                                : [...prev, item.id];
+                              updateDraft({ targetProfileIds: next });
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] border transition cursor-pointer ${
+                              selected
+                                ? "gx-accent-soft gx-accent-text gx-accent-border font-semibold"
+                                : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                            }`}
+                          >
+                            {isOpen ? "● " : "○ "}
+                            {item.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] text-zinc-400 mb-1">
+                      Список переменных (CSV с заголовком или по 1 значению на строку) — подставляется в шаги как{" "}
+                      <code className="text-zinc-200">{"{{url}}"}</code>,{" "}
+                      <code className="text-zinc-200">{"{{text}}"}</code>,{" "}
+                      <code className="text-zinc-200">{"{{value}}"}</code>,{" "}
+                      <code className="text-zinc-200">{"{{profile}}"}</code>:
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={draft.variablesCsv || ""}
+                      onChange={(e) => updateDraft({ variablesCsv: e.target.value })}
+                      placeholder={"url,text\nhttps://youtube.com,привет\nhttps://github.com,rocketone"}
+                      className="w-full bg-[#0a0c0f] border border-zinc-800 focus:border-[var(--accent)] rounded-lg p-2.5 text-[11px] font-mono text-zinc-200 outline-none resize-none"
+                    />
+                  </div>
+                </div>
+              </details>
 
               {errorMsg && (
                 <div className="px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center justify-between gap-2">

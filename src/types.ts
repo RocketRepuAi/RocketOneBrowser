@@ -51,10 +51,32 @@ export interface AppConfig {
 
   minimizeToTray: boolean;
   startupBoost?: boolean;
+  profileSleepMinutes?: number;
   autoConnectZapret: boolean;
   installedZapretVersion: string | null;
   installedCamoufoxVersion: string | null;
   onboardingCompleted: boolean;
+}
+
+export interface ProxyCheckResult {
+  ok: boolean;
+  ip: string | null;
+  country: string | null;
+  countryCode: string | null;
+  city: string | null;
+  timezone: string | null;
+  language: string | null;
+  latencyMs: number | null;
+  error: string | null;
+}
+
+export interface CatalogExtension {
+  slug: string;
+  addonId: string;
+  name: string;
+  description: string;
+  category: string;
+  installedGlobal: boolean;
 }
 
 export type ConnectionPhase =
@@ -187,6 +209,10 @@ export interface AutomationScenario {
   name: string;
   description: string;
   targetProfileId: string;
+  targetProfileIds?: string[];
+  variablesCsv?: string;
+  scheduleEnabled?: boolean;
+  scheduleMinutes?: number;
   repeatCount: number;
   steps: AutomationStep[];
   updatedAt: string;

@@ -1,11 +1,16 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  BookmarkPlus,
+  Check,
   Clock,
+  Cookie,
+  Copy,
   Cpu,
   Dices,
   Globe,
   History,
+  Loader2,
   Monitor,
   Pencil,
   Play,
@@ -14,13 +19,21 @@ import {
   Shield,
   Square,
   Trash2,
+  Wifi,
   X,
 } from "lucide-react";
 import type {
   BrowserProfile,
   DeletedProfileEntry,
   EnvironmentStatus,
+  ProxyCheckResult,
 } from "../types";
+import {
+  checkProxyGeo,
+  exportProfileCookies,
+  importChromeBookmarks,
+  importProfileCookies,
+} from "../api";
 
 interface ProfilesViewProps {
   profiles: BrowserProfile[];
@@ -306,7 +319,18 @@ export function ProfilesView({
   );
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+
+  // Proxy Geo-Check state (shared between Create & Edit modals)
+  const [proxyChecking, setProxyChecking] = useState(false);
+  const [proxyResult, setProxyResult] = useState<ProxyCheckResult | null>(null);
+
+  // Cookies Import/Export modal state
+  const [cookieProfile, setCookieProfile] = useState<BrowserProfile | null>(null);
+  const [cookieText, setCookieText] = useState("");
+  const [cookieBusy, setCookieBusy] = useState(false);
+  const [cookieNotice, setCookieNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   // Create form state
   const [name, setName] = useState("");
@@ -318,6 +342,78 @@ export function ProfilesView({
   const [timezone, setTimezone] = useState("Europe/Moscow");
   const [language, setLanguage] = useState("ru-RU");
   const [notes, setNotes] = useState("");
+
+  const handleCheckProxy = async (proxyUrl: string) => {
+    setProxyChecking(true);
+    setProxyResult(null);
+    try {
+      const res = await checkProxyGeo(proxyUrl);
+      setProxyResult(res);
+    } catch (e) {
+      setProxyResult({
+        ok: false,
+        ip: null,
+        country: null,
+        countryCode: null,
+        city: null,
+        timezone: null,
+        language: null,
+        latencyMs: null,
+        error: String(e),
+      });
+    } finally {
+      setProxyChecking(false);
+    }
+  };
+
+  const handleImportChrome = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const msg = await importChromeBookmarks();
+      setNotice(msg);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const openCookiesModal = (p: BrowserProfile) => {
+    setCookieProfile(p);
+    setCookieText("");
+    setCookieNotice(null);
+  };
+
+  const handleExportCookies = async () => {
+    if (!cookieProfile) return;
+    setCookieBusy(true);
+    setCookieNotice(null);
+    try {
+      const json = await exportProfileCookies(cookieProfile.id);
+      setCookieText(json);
+      setCookieNotice({ kind: "ok", text: "Куки загружены — можно скопировать в буфер." });
+    } catch (e) {
+      setCookieNotice({ kind: "err", text: String(e) });
+    } finally {
+      setCookieBusy(false);
+    }
+  };
+
+  const handleImportCookies = async () => {
+    if (!cookieProfile) return;
+    setCookieBusy(true);
+    setCookieNotice(null);
+    try {
+      const count = await importProfileCookies(cookieProfile.id, cookieText);
+      setCookieNotice({
+        kind: "ok",
+        text: `Подготовлено ${count} кук — они автоматически применятся при открытии профиля!`,
+      });
+    } catch (e) {
+      setCookieNotice({ kind: "err", text: String(e) });
+    } finally {
+      setCookieBusy(false);
+    }
+  };
 
   const handleLaunch = async (id: string) => {
     setError(null);
@@ -450,7 +546,20 @@ export function ProfilesView({
           </div>
 
           <button
-            onClick={() => setShowCreate(true)}
+            type="button"
+            onClick={handleImportChrome}
+            className="px-3 py-2 rounded-lg text-xs font-medium bg-[#121418] hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer flex items-center gap-1.5"
+            title="Импортировать закладки из Google Chrome / Edge / Brave на новую вкладку"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5 gx-accent-text" />
+            Из Chrome
+          </button>
+
+          <button
+            onClick={() => {
+              setProxyResult(null);
+              setShowCreate(true);
+            }}
             className="px-4 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 transition cursor-pointer flex items-center gap-1.5 gx-accent-glow"
           >
             <Plus className="w-4 h-4" />
@@ -458,6 +567,19 @@ export function ProfilesView({
           </button>
         </div>
       </div>
+
+      {notice && (
+        <div className="mb-4 px-4 py-2.5 rounded-xl bg-emerald-950/40 border border-emerald-800/50 text-xs text-emerald-300 flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="text-emerald-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Warning if Camoufox not installed */}
       {!env.camoufoxInstalled && (
@@ -713,30 +835,42 @@ export function ProfilesView({
                   </div>
 
                   {/* Action row */}
-                  <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between">
-                    <span className="text-[11px] text-zinc-500 truncate max-w-[180px]">
+                  <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-zinc-500 truncate max-w-[140px]">
                       {p.notes || "Готов к запуску"}
                     </span>
 
-                    {isRunning ? (
+                    <div className="flex items-center gap-1.5">
                       <button
-                        onClick={() => handleStop(p.id)}
-                        disabled={isBusy}
-                        className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-red-950/70 hover:bg-red-900/80 border border-red-800/60 text-red-200 transition cursor-pointer flex items-center gap-1.5"
+                        type="button"
+                        onClick={() => openCookiesModal(p)}
+                        title="Импорт / экспорт кук (JSON / Netscape)"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium bg-zinc-800/90 hover:bg-zinc-700 text-zinc-300 transition cursor-pointer flex items-center gap-1"
                       >
-                        <Square className="w-3 h-3 fill-current" />
-                        Стоп
+                        <Cookie className="w-3 h-3 gx-accent-text" />
+                        Куки
                       </button>
-                    ) : (
-                      <button
-                        onClick={() => handleLaunch(p.id)}
-                        disabled={isBusy || !env.camoufoxInstalled}
-                        className="px-4 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 transition cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
-                      >
-                        <Play className="w-3 h-3 fill-current" />
-                        {isBusy ? "Запуск..." : "Старт"}
-                      </button>
-                    )}
+
+                      {isRunning ? (
+                        <button
+                          onClick={() => handleStop(p.id)}
+                          disabled={isBusy}
+                          className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-red-950/70 hover:bg-red-900/80 border border-red-800/60 text-red-200 transition cursor-pointer flex items-center gap-1.5"
+                        >
+                          <Square className="w-3 h-3 fill-current" />
+                          Стоп
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleLaunch(p.id)}
+                          disabled={isBusy || !env.camoufoxInstalled}
+                          className="px-4 py-1.5 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 transition cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          {isBusy ? "Запуск..." : "Старт"}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -908,17 +1042,67 @@ export function ProfilesView({
             </div>
 
             {networkMode === "custom" && (
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">
+              <div className="space-y-2">
+                <label className="block text-xs text-zinc-400">
                   Адрес прокси (socks5://user:pass@ip:port или http://ip:port)
                 </label>
-                <input
-                  type="text"
-                  value={customProxy}
-                  onChange={(e) => setCustomProxy(e.target.value)}
-                  placeholder="socks5://user:pass@123.45.67.89:1080"
-                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={customProxy}
+                    onChange={(e) => {
+                      setCustomProxy(e.target.value);
+                      setProxyResult(null);
+                    }}
+                    placeholder="socks5://user:pass@123.45.67.89:1080"
+                    className="flex-1 bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={proxyChecking || !customProxy.trim()}
+                    onClick={() => handleCheckProxy(customProxy)}
+                    className="px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer disabled:opacity-40 flex items-center gap-1.5 shrink-0"
+                  >
+                    {proxyChecking ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Wifi className="w-3.5 h-3.5 gx-accent-text" />
+                    )}
+                    Проверить
+                  </button>
+                </div>
+
+                {proxyResult && (
+                  <div
+                    className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                      proxyResult.ok
+                        ? "bg-emerald-950/40 border-emerald-800/50 text-emerald-300"
+                        : "bg-red-950/40 border-red-800/50 text-red-300"
+                    }`}
+                  >
+                    {proxyResult.ok ? (
+                      <>
+                        <span>
+                          <b className="text-white">{proxyResult.ip}</b> •{" "}
+                          {proxyResult.countryCode} {proxyResult.city || proxyResult.country} •{" "}
+                          {proxyResult.latencyMs} мс
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (proxyResult.timezone) setTimezone(proxyResult.timezone);
+                            if (proxyResult.language) setLanguage(proxyResult.language);
+                          }}
+                          className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold cursor-pointer"
+                        >
+                          Подобрать гео по IP
+                        </button>
+                      </>
+                    ) : (
+                      <span>{proxyResult.error || "Прокси не отвечает"}</span>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1070,22 +1254,79 @@ export function ProfilesView({
             </div>
 
             {editingProfile.networkMode === "custom" && (
-              <div>
-                <label className="block text-xs text-zinc-400 mb-1">
+              <div className="space-y-2">
+                <label className="block text-xs text-zinc-400">
                   Адрес прокси
                 </label>
-                <input
-                  type="text"
-                  value={editingProfile.customProxy}
-                  onChange={(e) =>
-                    setEditingProfile({
-                      ...editingProfile,
-                      customProxy: e.target.value,
-                    })
-                  }
-                  placeholder="socks5://user:pass@1.2.3.4:1080 или http://..."
-                  className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-sm text-white outline-none font-mono"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={editingProfile.customProxy}
+                    onChange={(e) => {
+                      setProxyResult(null);
+                      setEditingProfile({
+                        ...editingProfile,
+                        customProxy: e.target.value,
+                      });
+                    }}
+                    placeholder="socks5://user:pass@1.2.3.4:1080 или http://..."
+                    className="flex-1 bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none font-mono"
+                  />
+                  <button
+                    type="button"
+                    disabled={proxyChecking || !editingProfile.customProxy.trim()}
+                    onClick={() => handleCheckProxy(editingProfile.customProxy)}
+                    className="px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer disabled:opacity-40 flex items-center gap-1.5 shrink-0"
+                  >
+                    {proxyChecking ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Wifi className="w-3.5 h-3.5 gx-accent-text" />
+                    )}
+                    Проверить
+                  </button>
+                </div>
+
+                {proxyResult && (
+                  <div
+                    className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                      proxyResult.ok
+                        ? "bg-emerald-950/40 border-emerald-800/50 text-emerald-300"
+                        : "bg-red-950/40 border-red-800/50 text-red-300"
+                    }`}
+                  >
+                    {proxyResult.ok ? (
+                      <>
+                        <span>
+                          <b className="text-white">{proxyResult.ip}</b> •{" "}
+                          {proxyResult.countryCode} {proxyResult.city || proxyResult.country} •{" "}
+                          {proxyResult.latencyMs} мс
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingProfile({
+                              ...editingProfile,
+                              fingerprint: {
+                                ...editingProfile.fingerprint,
+                                timezone:
+                                  proxyResult.timezone || editingProfile.fingerprint.timezone,
+                                language:
+                                  proxyResult.language || editingProfile.fingerprint.language,
+                              },
+                            })
+                          }
+                          className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold cursor-pointer"
+                        >
+                          Подобрать гео по IP
+                        </button>
+                      </>
+                    ) : (
+                      <span>{proxyResult.error || "Прокси не отвечает"}</span>
+                    )}
+                  </div>
+                )}
+
                 {runningIds.includes(editingProfile.id) && (
                   <p className="text-[11px] text-amber-400/90 mt-1">
                     Профиль запущен — новый прокси применится после его перезапуска.
@@ -1156,6 +1397,94 @@ export function ProfilesView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Cookies Import / Export Modal */}
+      {cookieProfile && (
+        <div
+          onClick={() => setCookieProfile(null)}
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-[#121418] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Cookie className="w-4 h-4 gx-accent-text" />
+                  Куки профиля «{cookieProfile.name}»
+                </h3>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Поддерживается JSON (Cookie-Editor / Dolphin) и Netscape (.txt)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCookieProfile(null)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <textarea
+              rows={8}
+              value={cookieText}
+              onChange={(e) => setCookieText(e.target.value)}
+              placeholder='Вставьте JSON-массив кук [{"domain": ".youtube.com", "name": "...", "value": "..."}] или Netscape .txt, либо нажмите «Экспортировать»'
+              className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-xl p-3 text-xs font-mono text-zinc-200 outline-none resize-none"
+            />
+
+            {cookieNotice && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-xs ${
+                  cookieNotice.kind === "ok"
+                    ? "bg-emerald-950/40 border-emerald-800/50 text-emerald-300"
+                    : "bg-red-950/40 border-red-800/50 text-red-300"
+                }`}
+              >
+                {cookieNotice.text}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={cookieBusy}
+                  onClick={handleExportCookies}
+                  className="px-3 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer disabled:opacity-50"
+                >
+                  Экспортировать куки
+                </button>
+                {cookieText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(cookieText);
+                      setCookieNotice({ kind: "ok", text: "Скопировано в буфер обмена!" });
+                    }}
+                    className="px-3 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer flex items-center gap-1"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    Копировать
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={cookieBusy || !cookieText.trim()}
+                onClick={handleImportCookies}
+                className="px-4 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Импортировать
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

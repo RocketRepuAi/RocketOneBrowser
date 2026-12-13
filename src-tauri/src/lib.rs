@@ -4,6 +4,7 @@ mod camoufox;
 mod cloudflare;
 mod config;
 mod gx_control;
+mod power_tools;
 mod proxy_router;
 mod speeddial_server;
 mod window_embed;
@@ -11,8 +12,8 @@ mod zapret;
 
 use app_updater::AppReleaseInfo;
 use automation::{
-    load_automations, save_automations, AutomationBridge, AutomationProgress, AutomationScenario,
-    AutomationStepLog,
+    load_automations, parse_variables_csv, save_automations, substitute_step_vars,
+    AutomationBridge, AutomationProgress, AutomationScenario, AutomationStepLog,
 };
 use camoufox::CamoufoxReleaseInfo;
 use chrono::Local;
@@ -22,6 +23,7 @@ use config::{
     save_deleted_profiles, save_profiles, AppConfig, BrowserProfile, DeletedProfileEntry,
 };
 use gx_control::GxTelemetry;
+use power_tools::{CatalogExtension, ProxyCheckResult};
 use proxy_router::{BandwidthController, ProfileProxyHandle, UpstreamMode};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -107,6 +109,7 @@ pub struct RunningProfile {
     pub proxy: ProfileProxyHandle,
     pub hwnd: Option<usize>,
     pub launched_at: Instant,
+    pub last_active_at: Instant,
 }
 
 pub struct AppState {
@@ -807,6 +810,7 @@ async fn launch_profile_internal(profile_id: String, app: AppHandle) -> Result<(
             proxy,
             hwnd: None,
             launched_at: Instant::now(),
+            last_active_at: Instant::now(),
         },
     );
 
@@ -840,6 +844,7 @@ async fn launch_profile_internal(profile_id: String, app: AppHandle) -> Result<(
                     let mut running = st.running_profiles.lock().await;
                     if let Some(rp) = running.get_mut(&pid_str) {
                         rp.hwnd = Some(new_hwnd);
+                        rp.last_active_at = Instant::now();
                     }
                     if let Some((parent_hwnd, x, y, w, h)) = get_main_viewport_rect(&app_for_embed) {
                         window_embed::embed_window(new_hwnd, parent_hwnd, x, y, w, h);
@@ -903,8 +908,13 @@ async fn focus_embedded_profile(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let target_hwnd = {
-        let running = state.running_profiles.lock().await;
-        running.get(&profile_id).and_then(|rp| rp.hwnd)
+        let mut running = state.running_profiles.lock().await;
+        if let Some(rp) = running.get_mut(&profile_id) {
+            rp.last_active_at = Instant::now();
+            rp.hwnd
+        } else {
+            None
+        }
     };
     let Some(hwnd) = target_hwnd.filter(|h| window_embed::is_window_alive(*h)) else {
         return launch_profile_internal(profile_id, app).await;
@@ -2028,12 +2038,10 @@ fn describe_automation_step(step: &automation::AutomationStep) -> String {
     }
 }
 
-#[tauri::command]
-async fn run_automation(
-    scenario_id: String,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
+async fn run_automation_internal(scenario_id: String, app: AppHandle) -> Result<(), String> {
+    let Some(state) = app.try_state::<AppState>() else {
+        return Err("AppState недоступен".to_string());
+    };
     let scenario = {
         let list = state.automations.lock().await;
         list.iter()
@@ -2046,20 +2054,38 @@ async fn run_automation(
         return Err("В сценарии нет ни одного шага".to_string());
     }
 
-    let target_pid = if scenario.target_profile_id.trim().is_empty() {
-        "__default__".to_string()
+    // Build target profile list: either batch target_profile_ids or single target_profile_id
+    let raw_targets: Vec<String> = if !scenario.target_profile_ids.is_empty() {
+        scenario.target_profile_ids.clone()
     } else {
-        scenario.target_profile_id.clone()
+        let single = if scenario.target_profile_id.trim().is_empty() {
+            "__default__".to_string()
+        } else {
+            scenario.target_profile_id.clone()
+        };
+        vec![single]
     };
 
-    {
+    let (active_targets, profile_names): (Vec<String>, HashMap<String, String>) = {
         let running = state.running_profiles.lock().await;
-        if !running.contains_key(&target_pid) {
-            return Err(
-                "Сначала откройте выбранный профиль (или «Без профиля»), затем нажмите «Запустить»"
-                    .to_string(),
-            );
+        let profiles = state.profiles.lock().await;
+        let mut names = HashMap::new();
+        names.insert("__default__".to_string(), "Без профиля".to_string());
+        for p in profiles.iter() {
+            names.insert(p.id.clone(), p.name.clone());
         }
+        let open: Vec<String> = raw_targets
+            .into_iter()
+            .filter(|pid| running.contains_key(pid))
+            .collect();
+        (open, names)
+    };
+
+    if active_targets.is_empty() {
+        return Err(
+            "Сначала откройте выбранный профиль (или профили из пакета), затем нажмите «Запустить»"
+                .to_string(),
+        );
     }
 
     let bridge = state.automation_bridge.clone();
@@ -2068,17 +2094,23 @@ async fn run_automation(
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        return Err("Уже выполняется другой сценарий. Остановите его перед запуском нового".to_string());
+        return Err(
+            "Уже выполняется другой сценарий. Остановите его перед запуском нового".to_string(),
+        );
     }
     bridge.cancel_flag.store(false, Ordering::SeqCst);
+
+    let csv_rows = parse_variables_csv(&scenario.variables_csv);
+    let target_count = active_targets.len();
 
     push_log(
         &app,
         &state,
         "info",
         format!(
-            "Запуск сценария «{}» ({} шагов, повторов: {})",
+            "Запуск сценария «{}» (профилей: {}, шагов: {}, повторов: {})",
             scenario.name,
+            target_count,
             scenario.steps.len(),
             scenario.repeat_count.max(1)
         ),
@@ -2099,123 +2131,166 @@ async fn run_automation(
         let mut last_label = String::new();
         let mut step_logs: Vec<AutomationStepLog> = Vec::new();
         let mut completed_count = 0usize;
+        let mut global_run_idx: usize = 0;
 
-        'outer: for rep in 1..=total_repeats {
-            last_repeat = rep;
-            for (idx, step) in scenario.steps.iter().enumerate() {
-                if bridge.cancel_flag.load(Ordering::Relaxed) {
-                    final_status = "cancelled".to_string();
-                    final_msg = format!("Остановлено пользователем (выполнено шагов: {completed_count})");
-                    break 'outer;
-                }
+        'outer: for (p_idx, target_pid) in active_targets.iter().enumerate() {
+            let p_name = profile_names
+                .get(target_pid)
+                .cloned()
+                .unwrap_or_else(|| target_pid.clone());
+            let prefix = if target_count > 1 {
+                format!("[{}] ", p_name)
+            } else {
+                String::new()
+            };
 
-                last_step_idx = idx;
-                let step_label = describe_automation_step(step);
-                last_label = step_label.clone();
-                let step_started = Instant::now();
+            for rep in 1..=total_repeats {
+                last_repeat = rep;
+                let mut vars = if !csv_rows.is_empty() {
+                    csv_rows[global_run_idx % csv_rows.len()].clone()
+                } else {
+                    HashMap::new()
+                };
+                vars.insert("profile".to_string(), p_name.clone());
+                global_run_idx += 1;
 
-                step_logs.push(AutomationStepLog {
-                    step_index: idx,
-                    repeat: rep,
-                    step_label: step_label.clone(),
-                    status: "running".to_string(),
-                    detail: "Выполняется…".to_string(),
-                    duration_ms: 0,
-                });
+                for (idx, raw_step) in scenario.steps.iter().enumerate() {
+                    if bridge.cancel_flag.load(Ordering::Relaxed) {
+                        final_status = "cancelled".to_string();
+                        final_msg = format!(
+                            "Остановлено пользователем (выполнено шагов: {completed_count})"
+                        );
+                        break 'outer;
+                    }
 
-                let _ = app_clone.emit(
-                    "automation-progress",
-                    &AutomationProgress {
-                        scenario_id: scenario.id.clone(),
-                        running: true,
-                        current_repeat: rep,
-                        total_repeats,
-                        current_step_index: idx,
-                        total_steps,
+                    let step = substitute_step_vars(raw_step, &vars);
+                    last_step_idx = idx;
+                    let step_label = format!("{}{}", prefix, describe_automation_step(&step));
+                    last_label = step_label.clone();
+                    let step_started = Instant::now();
+
+                    step_logs.push(AutomationStepLog {
+                        step_index: idx,
+                        repeat: rep,
                         step_label: step_label.clone(),
                         status: "running".to_string(),
-                        message: format!("Выполняется шаг {} из {}...", idx + 1, total_steps),
-                        step_logs: step_logs.clone(),
-                    },
-                );
+                        detail: "Выполняется…".to_string(),
+                        duration_ms: 0,
+                    });
 
-                if step.kind == "wait" {
-                    let target_ms = step.ms.clamp(50, 120_000);
-                    let mut remaining = target_ms;
-                    while remaining > 0 {
-                        if bridge.cancel_flag.load(Ordering::Relaxed) {
-                            if let Some(last) = step_logs.last_mut() {
-                                last.status = "error".to_string();
-                                last.detail = "Прервано".to_string();
-                                last.duration_ms = step_started.elapsed().as_millis() as u64;
+                    let _ = app_clone.emit(
+                        "automation-progress",
+                        &AutomationProgress {
+                            scenario_id: scenario.id.clone(),
+                            running: true,
+                            current_repeat: rep,
+                            total_repeats,
+                            current_step_index: idx,
+                            total_steps,
+                            step_label: step_label.clone(),
+                            status: "running".to_string(),
+                            message: if target_count > 1 {
+                                format!(
+                                    "Профиль {}/{} ({}) — шаг {}/{}",
+                                    p_idx + 1,
+                                    target_count,
+                                    p_name,
+                                    idx + 1,
+                                    total_steps
+                                )
+                            } else {
+                                format!("Выполняется шаг {} из {}...", idx + 1, total_steps)
+                            },
+                            step_logs: step_logs.clone(),
+                        },
+                    );
+
+                    if step.kind == "wait" {
+                        let target_ms = step.ms.clamp(50, 120_000);
+                        let mut remaining = target_ms;
+                        while remaining > 0 {
+                            if bridge.cancel_flag.load(Ordering::Relaxed) {
+                                if let Some(last) = step_logs.last_mut() {
+                                    last.status = "error".to_string();
+                                    last.detail = "Прервано".to_string();
+                                    last.duration_ms = step_started.elapsed().as_millis() as u64;
+                                }
+                                final_status = "cancelled".to_string();
+                                final_msg = format!(
+                                    "Остановлено пользователем (выполнено шагов: {completed_count})"
+                                );
+                                break 'outer;
                             }
-                            final_status = "cancelled".to_string();
-                            final_msg = format!(
-                                "Остановлено пользователем (выполнено шагов: {completed_count})"
-                            );
-                            break 'outer;
+                            let chunk = remaining.min(100);
+                            tokio::time::sleep(Duration::from_millis(chunk)).await;
+                            remaining -= chunk;
                         }
-                        let chunk = remaining.min(100);
-                        tokio::time::sleep(Duration::from_millis(chunk)).await;
-                        remaining -= chunk;
-                    }
-                    if let Some(last) = step_logs.last_mut() {
-                        last.status = "ok".to_string();
-                        last.detail = format!("Ожидание {target_ms} мс завершено");
-                        last.duration_ms = step_started.elapsed().as_millis() as u64;
-                    }
-                    completed_count += 1;
-                    continue;
-                }
-
-                let timeout_ms = if step.kind == "waitFor" {
-                    step.timeout_ms.clamp(2000, 30_000) + 4000
-                } else {
-                    15_000
-                };
-
-                match bridge.dispatch_step(&target_pid, step.clone(), timeout_ms).await {
-                    Ok(detail_msg) => {
-                        let dur = step_started.elapsed().as_millis() as u64;
                         if let Some(last) = step_logs.last_mut() {
                             last.status = "ok".to_string();
-                            last.detail = if detail_msg.is_empty() {
-                                "Выполнено".to_string()
-                            } else {
-                                detail_msg
-                            };
-                            last.duration_ms = dur;
+                            last.detail = format!("Ожидание {target_ms} мс завершено");
+                            last.duration_ms = step_started.elapsed().as_millis() as u64;
                         }
                         completed_count += 1;
-                        tokio::time::sleep(Duration::from_millis(180)).await;
+                        continue;
                     }
-                    Err(err) => {
-                        let dur = step_started.elapsed().as_millis() as u64;
-                        if let Some(last) = step_logs.last_mut() {
-                            last.status = "error".to_string();
-                            last.detail = err.clone();
-                            last.duration_ms = dur;
+
+                    let timeout_ms = if step.kind == "waitFor" {
+                        step.timeout_ms.clamp(2000, 30_000) + 4000
+                    } else {
+                        15_000
+                    };
+
+                    match bridge.dispatch_step(target_pid, step, timeout_ms).await {
+                        Ok(detail_msg) => {
+                            let dur = step_started.elapsed().as_millis() as u64;
+                            if let Some(last) = step_logs.last_mut() {
+                                last.status = "ok".to_string();
+                                last.detail = if detail_msg.is_empty() {
+                                    "Выполнено".to_string()
+                                } else {
+                                    detail_msg
+                                };
+                                last.duration_ms = dur;
+                            }
+                            completed_count += 1;
+                            tokio::time::sleep(Duration::from_millis(180)).await;
                         }
-                        if bridge.cancel_flag.load(Ordering::Relaxed) {
-                            final_status = "cancelled".to_string();
-                            final_msg = format!(
-                                "Остановлено пользователем (выполнено шагов: {completed_count})"
-                            );
-                        } else {
-                            final_status = "error".to_string();
-                            final_msg = format!("Ошибка на шаге {} ({}): {}", idx + 1, step_label, err);
+                        Err(err) => {
+                            let dur = step_started.elapsed().as_millis() as u64;
+                            if let Some(last) = step_logs.last_mut() {
+                                last.status = "error".to_string();
+                                last.detail = err.clone();
+                                last.duration_ms = dur;
+                            }
+                            if bridge.cancel_flag.load(Ordering::Relaxed) {
+                                final_status = "cancelled".to_string();
+                                final_msg = format!(
+                                    "Остановлено пользователем (выполнено шагов: {completed_count})"
+                                );
+                            } else {
+                                final_status = "error".to_string();
+                                final_msg =
+                                    format!("Ошибка на шаге {} ({}): {}", idx + 1, step_label, err);
+                            }
+                            break 'outer;
                         }
-                        break 'outer;
                     }
                 }
             }
         }
 
         if final_status == "done" {
-            final_msg = format!(
-                "Сценарий «{}» успешно выполнен: {} шагов за {} повторов",
-                scenario.name, completed_count, total_repeats
-            );
+            final_msg = if target_count > 1 {
+                format!(
+                    "Сценарий «{}» выполнен на {} профилях: {} шагов",
+                    scenario.name, target_count, completed_count
+                )
+            } else {
+                format!(
+                    "Сценарий «{}» успешно выполнен: {} шагов за {} повторов",
+                    scenario.name, completed_count, total_repeats
+                )
+            };
         }
 
         bridge.is_running.store(false, Ordering::SeqCst);
@@ -2246,6 +2321,227 @@ async fn run_automation(
     });
 
     Ok(())
+}
+
+#[tauri::command]
+async fn run_automation(scenario_id: String, app: AppHandle) -> Result<(), String> {
+    run_automation_internal(scenario_id, app).await
+}
+
+// ==================== Power Tools: Proxy Geo-Check, Bookmarks/Cookies, Extensions ====================
+
+#[tauri::command]
+async fn check_proxy_geo(proxy_url: String) -> ProxyCheckResult {
+    power_tools::check_proxy_geo(&proxy_url).await
+}
+
+#[tauri::command]
+async fn import_chrome_bookmarks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (source_name, imported) = tokio::task::spawn_blocking(power_tools::read_chrome_bookmarks)
+        .await
+        .map_err(|e| format!("Task join error: {e}"))??;
+
+    let mut cfg = state.config.lock().await;
+    let mut added = 0usize;
+    for tile in imported {
+        if !cfg
+            .speed_dial_tiles
+            .iter()
+            .any(|t| t.url.eq_ignore_ascii_case(&tile.url))
+        {
+            cfg.speed_dial_tiles.push(tile);
+            added += 1;
+        }
+    }
+    save_config(&cfg)?;
+    drop(cfg);
+
+    let msg = format!(
+        "Импортировано закладок из {source_name}: {added} (доступны на новой вкладке)"
+    );
+    push_log(&app, &state, "success", &msg).await;
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn import_profile_cookies(
+    profile_id: String,
+    raw_cookies: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let pid_c = profile_id.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        power_tools::stage_cookies_for_import(&pid_c, &raw_cookies)
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))??;
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!(
+            "Подготовлено к импорту {count} кук для профиля (применятся при следующем открытии)"
+        ),
+    )
+    .await;
+    Ok(count)
+}
+
+#[tauri::command]
+async fn export_profile_cookies(profile_id: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || power_tools::read_exported_cookies(&profile_id))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
+}
+
+#[tauri::command]
+async fn list_extensions_catalog() -> Vec<CatalogExtension> {
+    tokio::task::spawn_blocking(power_tools::list_extensions_catalog)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn install_catalog_extension(
+    slug: String,
+    profile_id: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let msg = power_tools::install_catalog_extension(&slug, profile_id.as_deref()).await?;
+    push_log(&app, &state, "success", &msg).await;
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn uninstall_catalog_extension(
+    slug: String,
+    profile_id: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let msg = tokio::task::spawn_blocking(move || {
+        power_tools::uninstall_catalog_extension(&slug, profile_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))??;
+    push_log(&app, &state, "info", &msg).await;
+    Ok(msg)
+}
+
+/// Background 60s watchdog for:
+/// 1) Auto-Sleep hibernation of idle background profiles (saves 300-600 MB RAM per idle profile)
+/// 2) Interval timer scheduler for Automation scenarios
+fn spawn_power_background_loop(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut last_scheduled_run: HashMap<String, Instant> = HashMap::new();
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let Some(state) = app.try_state::<AppState>() else {
+                continue;
+            };
+
+            // 1. Auto-Sleep idle background profiles
+            let sleep_mins = state.config.lock().await.profile_sleep_minutes;
+            let auto_running = state.automation_bridge.is_running.load(Ordering::Relaxed);
+            if sleep_mins > 0 && !auto_running {
+                let active_id = state.active_embedded_profile.lock().await.clone();
+                let threshold = Duration::from_secs((sleep_mins as u64) * 60);
+                let mut to_sleep: Vec<(String, Option<usize>)> = Vec::new();
+                {
+                    let running = state.running_profiles.lock().await;
+                    for (pid, rp) in running.iter() {
+                        if active_id.as_deref() == Some(pid.as_str()) {
+                            continue;
+                        }
+                        if rp.last_active_at.elapsed() >= threshold {
+                            to_sleep.push((pid.clone(), rp.hwnd));
+                        }
+                    }
+                }
+                for (pid, hwnd_opt) in to_sleep {
+                    let removed = state.running_profiles.lock().await.remove(&pid);
+                    if let Some(mut rp) = removed {
+                        if let Some(h) = hwnd_opt {
+                            window_embed::hide_embedded(h);
+                            window_embed::close_embedded(h);
+                        }
+                        let _ = tokio::task::spawn_blocking(move || {
+                            // Give Gecko up to 2.5s to flush sessionstore.jsonlz4 cleanly before fallback kill
+                            let deadline = Instant::now() + Duration::from_millis(2500);
+                            while Instant::now() < deadline {
+                                if let Ok(Some(_)) = rp.child.try_wait() {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            let _ = rp.child.kill();
+                            let _ = rp.child.wait();
+                            rp.proxy.stop();
+                        })
+                        .await;
+                        emit_running_profiles(&app, &state).await;
+                        push_log(
+                            &app,
+                            &state,
+                            "info",
+                            format!(
+                                "Профиль усыплён после {sleep_mins} мин бездействия для экономии ОЗУ (вкладки сохранены)"
+                            ),
+                        )
+                        .await;
+                    }
+                }
+            }
+
+            // 2. Automation interval scheduler
+            if !state.automation_bridge.is_running.load(Ordering::Relaxed) {
+                let due_id: Option<String> = {
+                    let list = state.automations.lock().await;
+                    let running = state.running_profiles.lock().await;
+                    let mut found = None;
+                    for sc in list.iter() {
+                        if !sc.schedule_enabled || sc.schedule_minutes == 0 || sc.steps.is_empty() {
+                            continue;
+                        }
+                        let interval = Duration::from_secs((sc.schedule_minutes.max(1) as u64) * 60);
+                        let is_due = last_scheduled_run
+                            .get(&sc.id)
+                            .map(|t| t.elapsed() >= interval)
+                            .unwrap_or(true);
+                        if !is_due {
+                            continue;
+                        }
+                        let has_open_target = if !sc.target_profile_ids.is_empty() {
+                            sc.target_profile_ids.iter().any(|p| running.contains_key(p))
+                        } else {
+                            let pid = if sc.target_profile_id.trim().is_empty() {
+                                "__default__"
+                            } else {
+                                sc.target_profile_id.as_str()
+                            };
+                            running.contains_key(pid)
+                        };
+                        if has_open_target {
+                            found = Some(sc.id.clone());
+                            break;
+                        }
+                    }
+                    found
+                };
+
+                if let Some(sc_id) = due_id {
+                    last_scheduled_run.insert(sc_id.clone(), Instant::now());
+                    let _ = run_automation_internal(sc_id, app.clone()).await;
+                }
+            }
+        }
+    });
 }
 
 fn spawn_telemetry_loop(app: AppHandle) {
@@ -2495,6 +2791,7 @@ pub fn run() {
 
             let _ = setup_tray(app);
             spawn_telemetry_loop(app.handle().clone());
+            spawn_power_background_loop(app.handle().clone());
             speeddial_server::spawn_speeddial_server(app.handle().clone());
 
             // Parallel cold-start boost: start last active Camoufox profile right away while WebView2
@@ -2775,6 +3072,13 @@ pub fn run() {
             cancel_automation,
             start_automation_recording,
             stop_automation_recording,
+            check_proxy_geo,
+            import_chrome_bookmarks,
+            import_profile_cookies,
+            export_profile_cookies,
+            list_extensions_catalog,
+            install_catalog_extension,
+            uninstall_catalog_extension,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RocketOne");

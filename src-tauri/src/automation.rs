@@ -68,6 +68,17 @@ pub struct AutomationScenario {
     /// "__default__" or profile id
     #[serde(default = "default_profile_id")]
     pub target_profile_id: String,
+    /// Optional list of profiles for batch execution (if non-empty, runs across all selected profiles)
+    #[serde(default)]
+    pub target_profile_ids: Vec<String>,
+    /// Optional CSV/TXT lines with header row (e.g. `url,text\nhttps://a.com,hi`) substituted into `{{url}}`, `{{text}}`
+    #[serde(default)]
+    pub variables_csv: String,
+    /// Interval timer schedule (runs automatically every N minutes while RocketOne is open)
+    #[serde(default)]
+    pub schedule_enabled: bool,
+    #[serde(default)]
+    pub schedule_minutes: u32,
     #[serde(default = "default_repeat_count")]
     pub repeat_count: u32,
     #[serde(default)]
@@ -81,6 +92,88 @@ fn default_profile_id() -> String {
 }
 fn default_repeat_count() -> u32 {
     1
+}
+
+/// Parses CSV/TXT data lines into variable maps (`header -> value`, plus `row` / `value`).
+/// Supports either header CSV (`url,text\nhttps://a.com,hello`) or plain 1-value-per-line TXT (`{{value}}`).
+pub fn parse_variables_csv(raw: &str) -> Vec<HashMap<String, String>> {
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let delim = if lines[0].contains(';') && !lines[0].contains(',') {
+        ';'
+    } else if lines[0].contains('\t') {
+        '\t'
+    } else {
+        ','
+    };
+
+    let first_cols: Vec<String> = lines[0]
+        .split(delim)
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .collect();
+
+    // If multiple columns and >1 line, treat row 0 as header names
+    if first_cols.len() >= 2 && lines.len() >= 2 {
+        let mut rows = Vec::new();
+        for (idx, line) in lines.iter().skip(1).enumerate() {
+            let vals: Vec<&str> = line.split(delim).map(|s| s.trim().trim_matches('"')).collect();
+            let mut map = HashMap::new();
+            map.insert("row".to_string(), (idx + 1).to_string());
+            for (ci, key) in first_cols.iter().enumerate() {
+                let v = vals.get(ci).copied().unwrap_or("").to_string();
+                if ci == 0 {
+                    map.insert("value".to_string(), v.clone());
+                }
+                if !key.is_empty() {
+                    map.insert(key.clone(), v);
+                }
+            }
+            rows.push(map);
+        }
+        return rows;
+    }
+
+    // Otherwise treat each line as a single `{{value}}` / `{{url}}` / `{{text}}` item
+    lines
+        .iter()
+        .enumerate()
+        .map(|(idx, line)| {
+            let val = line.trim_matches('"').to_string();
+            let mut map = HashMap::new();
+            map.insert("row".to_string(), (idx + 1).to_string());
+            map.insert("value".to_string(), val.clone());
+            map.insert("url".to_string(), val.clone());
+            map.insert("text".to_string(), val);
+            map
+        })
+        .collect()
+}
+
+/// Substitutes `{{key}}` placeholders in an AutomationStep's `url`, `text`, and `selector`.
+pub fn substitute_step_vars(step: &AutomationStep, vars: &HashMap<String, String>) -> AutomationStep {
+    if vars.is_empty() {
+        return step.clone();
+    }
+    let mut s = step.clone();
+    for (k, v) in vars {
+        let token = format!("{{{{{k}}}}}");
+        if s.url.contains(&token) {
+            s.url = s.url.replace(&token, v);
+        }
+        if s.text.contains(&token) {
+            s.text = s.text.replace(&token, v);
+        }
+        if s.selector.contains(&token) {
+            s.selector = s.selector.replace(&token, v);
+        }
+    }
+    s
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,6 +372,10 @@ fn create_sample_scenario() -> AutomationScenario {
         name: "Пример: Поиск и прокрутка".to_string(),
         description: "Демо-сценарий: открывает сайт, ждёт загрузку и плавно прокручивает страницу".to_string(),
         target_profile_id: "__default__".to_string(),
+        target_profile_ids: Vec::new(),
+        variables_csv: String::new(),
+        schedule_enabled: false,
+        schedule_minutes: 60,
         repeat_count: 1,
         updated_at: Local::now().format("%d.%m.%Y").to_string(),
         steps: vec![

@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-const CAMOUFOX_WEB_LATEST: &str = "https://github.com/daijro/camoufox/releases/latest";
+const CAMOUFOX_WEB_LATEST: &str = "https://github.com/daijro/camoucat/releases/latest";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,24 +31,36 @@ pub struct CamoufoxDownloadProgress {
     pub stage: String,
 }
 
+fn find_exe_recursive(dir: &Path, names: &[&str], depth: u8) -> Option<PathBuf> {
+    for name in names {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(found) = find_exe_recursive(&path, names, depth - 1) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn find_camoufox_exe() -> Option<PathBuf> {
     let root = camoufox_dir();
     if !root.exists() {
         return None;
     }
-    let direct = root.join("camoufox.exe");
-    if direct.exists() {
-        return Some(direct);
-    }
-    if let Ok(entries) = fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            let p = entry.path().join("camoufox.exe");
-            if p.exists() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    // Upstream daijro/camoufox was renamed to daijro/camoucat (v159+), shipping camoucat.exe
+    find_exe_recursive(&root, &["camoucat.exe", "camoufox.exe", "firefox.exe"], 4)
 }
 
 pub fn is_camoufox_installed() -> bool {
@@ -189,9 +201,11 @@ pub async fn fetch_latest_camoufox_release(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "Не удалось определить тег последнего релиза Camoufox".to_string())?;
 
-    let expanded_url = format!(
-        "https://github.com/daijro/camoufox/releases/expanded_assets/{tag_name}"
-    );
+    let repo_releases_base = final_url
+        .split("/releases/tag/")
+        .next()
+        .unwrap_or("https://github.com/daijro/camoucat");
+    let expanded_url = format!("{repo_releases_base}/releases/expanded_assets/{tag_name}");
     let mut zip_url = None;
     if let Ok(assets_resp) = client.get(&expanded_url).send().await {
         if let Ok(html) = assets_resp.text().await {
@@ -213,7 +227,13 @@ pub async fn fetch_latest_camoufox_release(
         }
     }
 
-    let update_available = match &installed_version {
+    let actually_installed = is_camoufox_installed();
+    let effective_installed = if actually_installed {
+        installed_version
+    } else {
+        None
+    };
+    let update_available = match &effective_installed {
         Some(v) => v != &tag_name,
         None => true,
     };
@@ -222,7 +242,7 @@ pub async fn fetch_latest_camoufox_release(
         tag_name,
         zip_url,
         html_url: final_url,
-        installed_version,
+        installed_version: effective_installed,
         update_available,
     })
 }
@@ -306,6 +326,13 @@ where
     extract_zip(&tmp_zip, &dest)?;
     let _ = fs::remove_file(&tmp_zip);
 
+    if find_camoufox_exe().is_none() {
+        return Err(
+            "Архив Camoufox распакован, но исполняемый файл (camoucat.exe / camoufox.exe) не найден."
+                .to_string(),
+        );
+    }
+
     on_progress(CamoufoxDownloadProgress {
         percent: 100,
         downloaded_mb: (total_mb * 10.0).round() / 10.0,
@@ -348,17 +375,19 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Terminates any orphaned/zombie camoufox.exe processes that may hold locks on DLLs or profile parent.lock
+/// Terminates any orphaned/zombie camoucat.exe / camoufox.exe processes that may hold locks on DLLs or profile parent.lock
 pub fn kill_stray_camoufox() {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/IM", "camoufox.exe"])
-            .creation_flags(0x08000000)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        for image_name in ["camoucat.exe", "camoufox.exe"] {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/T", "/IM", image_name])
+                .creation_flags(0x08000000)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
 }
 

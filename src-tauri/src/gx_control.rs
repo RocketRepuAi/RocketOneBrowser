@@ -85,7 +85,7 @@ pub fn sample_camoufox_resources(sys: &mut System) -> (f64, f64, f32) {
 
     for (pid, process) in sys.processes() {
         let name = process.name().to_string_lossy().to_lowercase();
-        if name.contains("camoufox") || name.contains("firefox") {
+        if name.contains("camoucat") || name.contains("camoufox") || name.contains("firefox") {
             #[cfg(target_os = "windows")]
             let bytes = win_mem::process_private_bytes(pid.as_u32())
                 .unwrap_or_else(|| process.memory());
@@ -124,7 +124,7 @@ pub fn trim_camoufox_working_sets() {
         );
         for (pid, process) in sys.processes() {
             let name = process.name().to_string_lossy().to_lowercase();
-            if name.contains("camoufox") || name.contains("firefox") {
+            if name.contains("camoucat") || name.contains("camoufox") || name.contains("firefox") {
                 win_mem::trim_process_working_set(pid.as_u32());
             }
         }

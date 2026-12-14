@@ -192,7 +192,10 @@ export function App() {
     useState<CamoufoxDownloadProgress | null>(null);
   const [zapretPct, setZapretPct] = useState(0);
   const [appDownloadPct, setAppDownloadPct] = useState(0);
-  const [appVersion, setAppVersion] = useState("0.6.0");
+  const [busyApp, setBusyApp] = useState(false);
+  const [busyCamoufox, setBusyCamoufox] = useState(false);
+  const [busyZapret, setBusyZapret] = useState(false);
+  const [appVersion, setAppVersion] = useState("0.6.1");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
@@ -1178,6 +1181,21 @@ export function App() {
               camoufoxProgress={camoufoxProgress}
               zapretPct={zapretPct}
               appDownloadPct={appDownloadPct}
+              busyApp={busyApp}
+              busyCamoufox={busyCamoufox}
+              busyZapret={busyZapret}
+              onSetBusyApp={(v) => {
+                setBusyApp(v);
+                if (!v) setAppDownloadPct(0);
+              }}
+              onSetBusyCamoufox={(v) => {
+                setBusyCamoufox(v);
+                if (!v) setCamoufoxProgress(null);
+              }}
+              onSetBusyZapret={(v) => {
+                setBusyZapret(v);
+                if (!v) setZapretPct(0);
+              }}
               appRelease={appRelease}
               camoufoxRelease={camoufoxRelease}
               zapretRelease={zapretRelease}

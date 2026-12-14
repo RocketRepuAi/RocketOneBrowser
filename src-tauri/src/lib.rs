@@ -112,6 +112,13 @@ pub struct RunningProfile {
     pub last_active_at: Instant,
 }
 
+struct AtomicFlagReset<'a>(&'a AtomicBool);
+impl<'a> Drop for AtomicFlagReset<'a> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub profiles: Mutex<Vec<BrowserProfile>>,
@@ -129,6 +136,9 @@ pub struct AppState {
     pub cancel_probe: Arc<AtomicBool>,
     pub telemetry_active: Arc<AtomicBool>,
     pub warp_socks_active: Arc<AtomicBool>,
+    pub camoufox_updating: AtomicBool,
+    pub zapret_updating: AtomicBool,
+    pub app_updating: AtomicBool,
     pub started_in_background: AtomicBool,
     pub boot_launch_started: AtomicBool,
     pub cached_parent_hwnd: AtomicUsize,
@@ -170,6 +180,9 @@ impl AppState {
             cancel_probe: Arc::new(AtomicBool::new(false)),
             telemetry_active: Arc::new(AtomicBool::new(false)),
             warp_socks_active: Arc::new(AtomicBool::new(false)),
+            camoufox_updating: AtomicBool::new(false),
+            zapret_updating: AtomicBool::new(false),
+            app_updating: AtomicBool::new(false),
             started_in_background: AtomicBool::new(false),
             boot_launch_started: AtomicBool::new(false),
             cached_parent_hwnd: AtomicUsize::new(0),
@@ -1228,6 +1241,15 @@ async fn install_or_update_camoufox(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CamoufoxReleaseInfo, String> {
+    if state
+        .camoufox_updating
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Обновление движка Camoufox уже выполняется в фоне.".to_string());
+    }
+    let _guard = AtomicFlagReset(&state.camoufox_updating);
+
     stop_all_profiles_internal(&state).await;
     emit_running_profiles(&app, &state).await;
     // Wait for Windows to release all DLL handles (e.g. CoreMessagingXP.dll)
@@ -1734,6 +1756,15 @@ async fn install_or_update_zapret(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ZapretReleaseInfo, String> {
+    if state
+        .zapret_updating
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Обновление ядра Zapret уже выполняется в фоне.".to_string());
+    }
+    let _guard = AtomicFlagReset(&state.zapret_updating);
+
     let installed = state.config.lock().await.installed_zapret_version.clone();
     let release = zapret::fetch_latest_release(installed).await?;
     let zip_url = release
@@ -1813,6 +1844,15 @@ async fn check_app_update() -> Result<AppReleaseInfo, String> {
 
 #[tauri::command]
 async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if state
+        .app_updating
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("Обновление RocketOne уже скачивается в фоне.".to_string());
+    }
+    let _guard = AtomicFlagReset(&state.app_updating);
+
     let release = app_updater::fetch_latest_app_release().await?;
     let installer_url = release
         .installer_url

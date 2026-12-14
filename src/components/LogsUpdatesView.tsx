@@ -34,6 +34,12 @@ interface LogsUpdatesViewProps {
   camoufoxProgress: CamoufoxDownloadProgress | null;
   zapretPct: number;
   appDownloadPct: number;
+  busyApp: boolean;
+  busyCamoufox: boolean;
+  busyZapret: boolean;
+  onSetBusyApp: (v: boolean) => void;
+  onSetBusyCamoufox: (v: boolean) => void;
+  onSetBusyZapret: (v: boolean) => void;
   appRelease: AppReleaseInfo | null;
   camoufoxRelease: CamoufoxReleaseInfo | null;
   zapretRelease: ZapretReleaseInfo | null;
@@ -54,6 +60,12 @@ export function LogsUpdatesView({
   camoufoxProgress,
   zapretPct,
   appDownloadPct,
+  busyApp: busyAppProp,
+  busyCamoufox: busyCamoufoxProp,
+  busyZapret: busyZapretProp,
+  onSetBusyApp,
+  onSetBusyCamoufox,
+  onSetBusyZapret,
   appRelease,
   camoufoxRelease,
   zapretRelease,
@@ -69,9 +81,13 @@ export function LogsUpdatesView({
   const [checkingCamoufox, setCheckingCamoufox] = useState(false);
   const [checkingZapret, setCheckingZapret] = useState(false);
 
-  const [busyApp, setBusyApp] = useState(false);
-  const [busyCamoufox, setBusyCamoufox] = useState(false);
-  const [busyZapret, setBusyZapret] = useState(false);
+  const busyApp = busyAppProp || (appDownloadPct > 0 && appDownloadPct < 100);
+  const busyCamoufox =
+    busyCamoufoxProp ||
+    (camoufoxProgress !== null &&
+      camoufoxProgress.percent > 0 &&
+      camoufoxProgress.percent < 100);
+  const busyZapret = busyZapretProp || (zapretPct > 0 && zapretPct < 100);
 
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -96,13 +112,14 @@ export function LogsUpdatesView({
   };
 
   const handleUpdateApp = async () => {
+    if (busyApp) return;
     setErr(null);
-    setBusyApp(true);
+    onSetBusyApp(true);
     try {
       await installAppUpdate();
     } catch (e) {
       setErr(String(e));
-      setBusyApp(false);
+      onSetBusyApp(false);
     }
   };
 
@@ -126,8 +143,9 @@ export function LogsUpdatesView({
   };
 
   const handleUpdateCamoufox = async () => {
+    if (busyCamoufox) return;
     setErr(null);
-    setBusyCamoufox(true);
+    onSetBusyCamoufox(true);
     try {
       const info = await installOrUpdateCamoufox();
       onSetCamoufoxRelease(info);
@@ -136,7 +154,7 @@ export function LogsUpdatesView({
     } catch (e) {
       setErr(String(e));
     } finally {
-      setBusyCamoufox(false);
+      onSetBusyCamoufox(false);
     }
   };
 
@@ -160,8 +178,9 @@ export function LogsUpdatesView({
   };
 
   const handleUpdateZapret = async () => {
+    if (busyZapret) return;
     setErr(null);
-    setBusyZapret(true);
+    onSetBusyZapret(true);
     try {
       const info = await installOrUpdateZapret();
       onSetZapretRelease(info);
@@ -170,7 +189,7 @@ export function LogsUpdatesView({
     } catch (e) {
       setErr(String(e));
     } finally {
-      setBusyZapret(false);
+      onSetBusyZapret(false);
     }
   };
 

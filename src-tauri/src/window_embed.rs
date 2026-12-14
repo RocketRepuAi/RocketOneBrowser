@@ -310,6 +310,14 @@ mod imp {
         }
     }
 
+    /// Hides ALL visible `MozillaWindowClass` top-level windows (including any stray popups or detached tabs)
+    /// so no Camoucat window is ever left behind when RocketOne hides to tray or switches views.
+    pub fn hide_all_mozilla_windows() {
+        for hwnd in snapshot_mozilla_windows() {
+            hide_embedded(hwnd);
+        }
+    }
+
     pub fn close_embedded(child_hwnd: usize) {
         if is_window_alive(child_hwnd) {
             unsafe {
@@ -347,6 +355,7 @@ mod imp {
     pub fn resize_embedded(_c: usize, _x: i32, _y: i32, _w: i32, _h: i32) {}
     pub fn show_embedded(_c: usize) {}
     pub fn hide_embedded(_c: usize) {}
+    pub fn hide_all_mozilla_windows() {}
     pub fn close_embedded(_c: usize) {}
 }
 

@@ -969,6 +969,7 @@ async fn hide_all_embedded(
         }
     }
     drop(running);
+    window_embed::hide_all_mozilla_windows();
     *state.active_embedded_profile.lock().await = None;
     let _ = app.emit("active-browser-changed", Option::<String>::None);
     Ok(())
@@ -3033,10 +3034,12 @@ pub fn run() {
                                 }
                             });
                         }
+                        window_embed::hide_all_mozilla_windows();
                     } else {
                         // Hide immediately (<5ms) so close feels instant, then clean up asynchronously!
                         api.prevent_close();
                         let _ = window.hide();
+                        window_embed::hide_all_mozilla_windows();
                         for lbl in ["profile-menu", "tab-context-menu"] {
                             if let Some(menu) = window.app_handle().get_webview_window(lbl) {
                                 let _ = menu.close();

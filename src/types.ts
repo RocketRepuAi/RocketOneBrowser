@@ -200,6 +200,8 @@ export interface AutomationStep {
   text: string;
   clearFirst: boolean;
   pressEnter: boolean;
+  humanType?: boolean;
+  allowExternal?: boolean;
   ms: number;
   minMs?: number;
   maxMs?: number;

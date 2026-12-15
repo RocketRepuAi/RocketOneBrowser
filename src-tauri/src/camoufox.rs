@@ -819,23 +819,48 @@ function startRocketOneAutomationAgent(win) {{
           el.focus && el.focus();
           const proto = el.tagName === "TEXTAREA" ? content.HTMLTextAreaElement.prototype : content.HTMLInputElement.prototype;
           const desc = Object.getOwnPropertyDescriptor(proto, "value");
+          const setVal = (v) => {{
+            if (desc && desc.set) {{
+              desc.set.call(el, v);
+            }} else if (el.isContentEditable) {{
+              el.textContent = v;
+            }} else {{
+              el.value = v;
+            }}
+          }};
+          const finishType = () => {{
+            el.dispatchEvent(new content.Event("change", {{ bubbles: true }}));
+            if (step.pressEnter) {{
+              el.dispatchEvent(new content.KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, bubbles: true }}));
+              el.dispatchEvent(new content.KeyboardEvent("keyup", {{ key: "Enter", code: "Enter", keyCode: 13, bubbles: true }}));
+              if (el.form && el.form.requestSubmit) el.form.requestSubmit();
+            }}
+            done(true, step.humanType ? "Текст набран по буквам" : "Текст введён");
+          }};
           const prev = step.clearFirst ? "" : (el.value || "");
-          const nextVal = prev + (step.text || "");
-          if (desc && desc.set) {{
-            desc.set.call(el, nextVal);
-          }} else if (el.isContentEditable) {{
-            el.textContent = nextVal;
-          }} else {{
-            el.value = nextVal;
+          const txt = String(step.text || "");
+          if (step.humanType && txt.length > 0) {{
+            setVal(prev);
+            let cur = prev;
+            let idx = 0;
+            (function nextChar() {{
+              if (idx >= txt.length) {{
+                return content.setTimeout(finishType, Math.floor(180 + Math.random() * 260));
+              }}
+              const ch = txt[idx++];
+              el.dispatchEvent(new content.KeyboardEvent("keydown", {{ key: ch, bubbles: true }}));
+              cur += ch;
+              setVal(cur);
+              el.dispatchEvent(new content.Event("input", {{ bubbles: true }}));
+              el.dispatchEvent(new content.KeyboardEvent("keyup", {{ key: ch, bubbles: true }}));
+              const delay = Math.floor(55 + Math.random() * 105);
+              content.setTimeout(nextChar, delay);
+            }})();
+            return;
           }}
+          setVal(prev + txt);
           el.dispatchEvent(new content.Event("input", {{ bubbles: true }}));
-          el.dispatchEvent(new content.Event("change", {{ bubbles: true }}));
-          if (step.pressEnter) {{
-            el.dispatchEvent(new content.KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, bubbles: true }}));
-            el.dispatchEvent(new content.KeyboardEvent("keyup", {{ key: "Enter", code: "Enter", keyCode: 13, bubbles: true }}));
-            if (el.form && el.form.requestSubmit) el.form.requestSubmit();
-          }}
-          return done(true, "Текст введён");
+          return finishType();
         }}
         if (step.kind === "scroll") {{
           if (step.scrollMode === "bottom") {{
@@ -897,22 +922,39 @@ function startRocketOneAutomationAgent(win) {{
           const loc = content.location;
           const origin = loc ? loc.origin : "";
           const curHref = loc ? loc.href.split("#")[0] : "";
-          const anchors = Array.from(doc.querySelectorAll("a[href]")).filter((a) => {{
-            if (!isVisible(a)) return false;
-            const href = String(a.href || "").trim();
-            if (!href || !href.startsWith("http")) return false;
-            if (origin && !href.startsWith(origin)) return false;
-            if (href.split("#")[0] === curHref) return false;
-            const low = href.toLowerCase();
-            if (low.includes("login") || low.includes("signin") || low.includes("logout") || low.includes("register") || low.includes("signup") || low.includes("auth")) return false;
-            const txt = (a.innerText || a.textContent || "").trim();
-            return txt.length >= 4 && txt.length <= 140;
-          }});
-          if (anchors.length === 0) {{
-            return done(true, "Подходящих внутренних ссылок не найдено — шаг пропущен");
+          const allowExt = !!step.allowExternal;
+          let pool = [];
+          if (allowExt) {{
+            // Prioritize organic search result links on DuckDuckGo / Bing / Google
+            const serpLinks = Array.from(
+              doc.querySelectorAll("a[data-testid='result-title-a'], li.b_algo h2 a, #search a h3")
+            )
+              .map((n) => (n.tagName === "A" ? n : n.closest("a")))
+              .filter((a) => a && isVisible(a) && String(a.href || "").startsWith("http"));
+            if (serpLinks.length > 0) {{
+              pool = serpLinks.slice(0, 8);
+            }}
           }}
-          const pick = anchors[Math.floor(Math.random() * Math.min(anchors.length, 30))];
-          const title = (pick.innerText || pick.textContent || "").trim().slice(0, 42);
+          if (pool.length === 0) {{
+            const anchors = Array.from(doc.querySelectorAll("a[href]")).filter((a) => {{
+              if (!isVisible(a)) return false;
+              const href = String(a.href || "").trim();
+              if (!href || !href.startsWith("http")) return false;
+              if (!allowExt && origin && !href.startsWith(origin)) return false;
+              if (allowExt && origin && href.startsWith(origin)) return false;
+              if (href.split("#")[0] === curHref) return false;
+              const low = href.toLowerCase();
+              if (low.includes("login") || low.includes("signin") || low.includes("logout") || low.includes("register") || low.includes("signup") || low.includes("auth") || low.includes("accounts.google")) return false;
+              const txt = (a.innerText || a.textContent || "").trim();
+              return txt.length >= 4 && txt.length <= 140;
+            }});
+            pool = anchors.slice(0, allowExt ? 10 : 30);
+          }}
+          if (pool.length === 0) {{
+            return done(true, "Подходящих ссылок не найдено — шаг пропущен");
+          }}
+          const pick = pool[Math.floor(Math.random() * pool.length)];
+          const title = (pick.innerText || pick.textContent || pick.href || "").trim().slice(0, 42);
           pick.scrollIntoView({{ behavior: "smooth", block: "center" }});
           content.setTimeout(() => {{
             try {{
@@ -962,7 +1004,8 @@ function startRocketOneAutomationAgent(win) {{
       const frameTimeout = Math.max(
         4000,
         (step.timeoutMs || 8000) + 2000,
-        step.kind === "humanScroll" ? Math.max(step.maxMs || 25000, step.minMs || 12000) + 10000 : 0
+        step.kind === "humanScroll" ? Math.max(step.maxMs || 25000, step.minMs || 12000) + 10000 : 0,
+        step.kind === "type" && step.humanType ? String(step.text || "").length * 180 + 8000 : 0
       );
       const res = await new Promise((resolve) => {{
         let settled = false;

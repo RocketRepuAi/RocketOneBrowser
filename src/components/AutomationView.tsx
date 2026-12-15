@@ -145,7 +145,9 @@ function formatStepSummary(step: AutomationStep): string {
       return `Плавный скролл ${a}–${Math.max(a, b)} сек`;
     }
     case "clickRandomLink":
-      return "Переход по случайной внутренней ссылке";
+      return step.allowExternal
+        ? "Переход по случайной ссылке выдачи (внешней)"
+        : "Переход по случайной внутренней ссылке";
     case "waitFor":
       return step.selector.trim()
         ? `«${step.selector.trim()}»`
@@ -187,6 +189,8 @@ function createEmptyStep(kind: AutomationStepKind): AutomationStep {
     text: "",
     clearFirst: true,
     pressEnter: false,
+    humanType: kind === "type",
+    allowExternal: false,
     ms: 1500,
     minMs: kind === "humanScroll" ? 15000 : 3000,
     maxMs: kind === "humanScroll" ? 28000 : 8000,
@@ -219,29 +223,42 @@ function createWarmupScenario(): AutomationScenario {
   });
   return {
     id: `auto_warmup_${Date.now()}`,
-    name: "Прогрев профиля (нагул кук)",
+    name: "Прогрев профиля (через поиск)",
     description:
-      "Спокойный просмотр обычных сайтов из списка CSV: плавное чтение, случайные паузы и переходы (~3–5 мин)",
+      "Естественный прогрев: ввод запроса по буквам в поиске, переход на случайный сайт из выдачи, плавное чтение и внутренние переходы (~4–6 мин)",
     targetProfileId: DEFAULT_BROWSER_ID,
     targetProfileIds: [],
     variablesCsv: [
-      "https://en.wikipedia.org/wiki/Main_Page",
-      "https://www.bbc.com/news",
-      "https://www.weather.com",
-      "https://github.com/explore",
-      "https://www.imdb.com",
+      "wikipedia solar system",
+      "bbc technology news",
+      "weather forecast today",
+      "best coffee brewing methods",
+      "github trending projects",
+      "national parks travel guide",
     ].join("\n"),
     scheduleEnabled: false,
     scheduleMinutes: 360,
     repeatCount: 4,
     steps: [
-      mk("goto", { url: "{{url}}" }),
-      mk("waitRandom", { minMs: 3000, maxMs: 7000 }),
-      mk("humanScroll", { minMs: 15000, maxMs: 28000 }),
-      mk("clickRandomLink"),
+      mk("goto", { url: "https://duckduckgo.com" }),
+      mk("waitRandom", { minMs: 2000, maxMs: 4000 }),
+      mk("type", {
+        matchBy: "css",
+        selector: "input[name='q'], textarea[name='q']",
+        text: "{{text}}",
+        clearFirst: true,
+        pressEnter: true,
+        humanType: true,
+      }),
+      mk("waitRandom", { minMs: 3000, maxMs: 5000 }),
+      mk("humanScroll", { minMs: 4000, maxMs: 8000 }),
+      mk("clickRandomLink", { allowExternal: true }),
       mk("waitRandom", { minMs: 3000, maxMs: 6000 }),
-      mk("humanScroll", { minMs: 12000, maxMs: 24000 }),
-      mk("waitRandom", { minMs: 3000, maxMs: 8000 }),
+      mk("humanScroll", { minMs: 15000, maxMs: 28000 }),
+      mk("clickRandomLink", { allowExternal: false }),
+      mk("waitRandom", { minMs: 2000, maxMs: 5000 }),
+      mk("humanScroll", { minMs: 12000, maxMs: 22000 }),
+      mk("waitRandom", { minMs: 3000, maxMs: 7000 }),
     ],
     updatedAt: "",
   };
@@ -550,7 +567,7 @@ export function AutomationView({
                 await onSave(sc);
                 selectScenario(sc);
               }}
-              className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-300 transition cursor-pointer"
+              className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-300 transition cursor-pointer whitespace-nowrap shrink-0"
               title="Создать готовый шаблон «Прогрев профиля (нагул кук)» (~3–5 мин)"
             >
               + Прогрев
@@ -1210,8 +1227,25 @@ export function AutomationView({
                       )}
 
                       {kind === "clickRandomLink" && (
-                        <div className="text-[11px] text-zinc-400">
-                          Автоматически выбирает случайную видимую внутреннюю ссылку на текущем сайте (игнорируя кнопки входа/выхода) и плавно переходит по ней.
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+                          <span>
+                            {step.allowExternal
+                              ? "Выбирает случайный результат из выдачи поиска (или внешнюю ссылку) и переходит по нему."
+                              : "Выбирает случайную видимую внутреннюю ссылку на текущем сайте (игнорируя кнопки входа/выхода)."}
+                          </span>
+                          <label className="flex items-center gap-1.5 text-zinc-300 cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(step.allowExternal)}
+                              onChange={(e) =>
+                                updateStep(idx, {
+                                  allowExternal: e.target.checked,
+                                })
+                              }
+                              className="accent-[var(--accent)] cursor-pointer"
+                            />
+                            Внешние ссылки (поисковая выдача)
+                          </label>
                         </div>
                       )}
 
@@ -1331,6 +1365,22 @@ export function AutomationView({
                                 }
                               />
                               Enter
+                            </label>
+                            <label
+                              className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer"
+                              title="Печатать текст по одной букве с естественной задержкой 55–160 мс"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={Boolean(step.humanType)}
+                                onChange={(e) =>
+                                  updateStep(idx, {
+                                    humanType: e.target.checked,
+                                  })
+                                }
+                                className="accent-[var(--accent)] cursor-pointer"
+                              />
+                              По буквам
                             </label>
                           </div>
                         </div>

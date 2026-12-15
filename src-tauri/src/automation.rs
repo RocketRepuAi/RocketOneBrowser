@@ -29,6 +29,10 @@ pub struct AutomationStep {
     pub clear_first: bool,
     #[serde(default)]
     pub press_enter: bool,
+    #[serde(default)]
+    pub human_type: bool,
+    #[serde(default)]
+    pub allow_external: bool,
     #[serde(default = "default_wait_ms")]
     pub ms: u64,
     #[serde(default = "default_min_ms")]
@@ -399,6 +403,8 @@ fn create_sample_scenario() -> AutomationScenario {
                 text: String::new(),
                 clear_first: false,
                 press_enter: false,
+                human_type: false,
+                allow_external: false,
                 ms: 1500,
                 min_ms: 3000,
                 max_ms: 8000,
@@ -417,6 +423,8 @@ fn create_sample_scenario() -> AutomationScenario {
                 text: String::new(),
                 clear_first: false,
                 press_enter: false,
+                human_type: false,
+                allow_external: false,
                 ms: 2000,
                 min_ms: 3000,
                 max_ms: 8000,
@@ -435,6 +443,8 @@ fn create_sample_scenario() -> AutomationScenario {
                 text: String::new(),
                 clear_first: false,
                 press_enter: false,
+                human_type: false,
+                allow_external: false,
                 ms: 1500,
                 min_ms: 3000,
                 max_ms: 8000,

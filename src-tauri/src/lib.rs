@@ -2296,6 +2296,8 @@ async fn run_automation_internal(scenario_id: String, app: AppHandle) -> Result<
                         step.timeout_ms.clamp(2000, 30_000) + 4000
                     } else if step.kind == "humanScroll" {
                         step.max_ms.max(step.min_ms).clamp(5_000, 120_000) + 14_000
+                    } else if step.kind == "type" && step.human_type {
+                        ((step.text.chars().count() as u64) * 200 + 12_000).min(120_000)
                     } else {
                         15_000
                     };

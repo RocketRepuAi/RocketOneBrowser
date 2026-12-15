@@ -195,7 +195,7 @@ export function App() {
   const [busyApp, setBusyApp] = useState(false);
   const [busyCamoufox, setBusyCamoufox] = useState(false);
   const [busyZapret, setBusyZapret] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.6.3");
+  const [appVersion, setAppVersion] = useState("0.6.4");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);

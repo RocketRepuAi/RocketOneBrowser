@@ -65,6 +65,24 @@ const STEP_META: Record<
     color: "text-amber-400 bg-amber-500/15 border-amber-500/30",
     icon: Clock,
   },
+  waitRandom: {
+    label: "Случайная пауза",
+    short: "Рандом пауза",
+    color: "text-amber-300 bg-amber-500/15 border-amber-400/30",
+    icon: Clock,
+  },
+  humanScroll: {
+    label: "Плавное чтение",
+    short: "Чтение",
+    color: "text-teal-300 bg-teal-500/15 border-teal-500/30",
+    icon: ScrollText,
+  },
+  clickRandomLink: {
+    label: "Случайная ссылка",
+    short: "Ссылка",
+    color: "text-lime-300 bg-lime-500/15 border-lime-500/30",
+    icon: MousePointerClick,
+  },
   waitFor: {
     label: "Ждать элемент",
     short: "Ждать",
@@ -100,6 +118,9 @@ const STEP_META: Record<
 const STEP_KINDS: AutomationStepKind[] = [
   "goto",
   "wait",
+  "waitRandom",
+  "humanScroll",
+  "clickRandomLink",
   "waitFor",
   "click",
   "type",
@@ -113,6 +134,18 @@ function formatStepSummary(step: AutomationStep): string {
       return step.url.trim() ? step.url.trim() : "Укажите адрес сайта";
     case "wait":
       return `${step.ms} мс (${(step.ms / 1000).toFixed(1)} сек)`;
+    case "waitRandom": {
+      const a = Math.round((step.minMs ?? 3000) / 1000);
+      const b = Math.round((step.maxMs ?? 8000) / 1000);
+      return `${a}–${Math.max(a, b)} сек (случайно)`;
+    }
+    case "humanScroll": {
+      const a = Math.round((step.minMs ?? 15000) / 1000);
+      const b = Math.round((step.maxMs ?? 28000) / 1000);
+      return `Плавный скролл ${a}–${Math.max(a, b)} сек`;
+    }
+    case "clickRandomLink":
+      return "Переход по случайной внутренней ссылке";
     case "waitFor":
       return step.selector.trim()
         ? `«${step.selector.trim()}»`
@@ -155,6 +188,8 @@ function createEmptyStep(kind: AutomationStepKind): AutomationStep {
     clearFirst: true,
     pressEnter: false,
     ms: 1500,
+    minMs: kind === "humanScroll" ? 15000 : 3000,
+    maxMs: kind === "humanScroll" ? 28000 : 8000,
     timeoutMs: 8000,
     scrollMode: "down",
     pixels: 500,
@@ -170,6 +205,44 @@ function createEmptyScenario(): AutomationScenario {
     targetProfileId: DEFAULT_BROWSER_ID,
     repeatCount: 1,
     steps: [createEmptyStep("goto"), createEmptyStep("wait")],
+    updatedAt: "",
+  };
+}
+
+function createWarmupScenario(): AutomationScenario {
+  const mk = (
+    kind: AutomationStepKind,
+    patch: Partial<AutomationStep> = {}
+  ): AutomationStep => ({
+    ...createEmptyStep(kind),
+    ...patch,
+  });
+  return {
+    id: `auto_warmup_${Date.now()}`,
+    name: "Прогрев профиля (нагул кук)",
+    description:
+      "Спокойный просмотр обычных сайтов из списка CSV: плавное чтение, случайные паузы и переходы (~3–5 мин)",
+    targetProfileId: DEFAULT_BROWSER_ID,
+    targetProfileIds: [],
+    variablesCsv: [
+      "https://en.wikipedia.org/wiki/Main_Page",
+      "https://www.bbc.com/news",
+      "https://www.weather.com",
+      "https://github.com/explore",
+      "https://www.imdb.com",
+    ].join("\n"),
+    scheduleEnabled: false,
+    scheduleMinutes: 360,
+    repeatCount: 4,
+    steps: [
+      mk("goto", { url: "{{url}}" }),
+      mk("waitRandom", { minMs: 3000, maxMs: 7000 }),
+      mk("humanScroll", { minMs: 15000, maxMs: 28000 }),
+      mk("clickRandomLink"),
+      mk("waitRandom", { minMs: 3000, maxMs: 6000 }),
+      mk("humanScroll", { minMs: 12000, maxMs: 24000 }),
+      mk("waitRandom", { minMs: 3000, maxMs: 8000 }),
+    ],
     updatedAt: "",
   };
 }
@@ -469,6 +542,18 @@ export function AutomationView({
               title="Импорт сценария из JSON"
             >
               <Upload className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const sc = createWarmupScenario();
+                await onSave(sc);
+                selectScenario(sc);
+              }}
+              className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/30 text-teal-300 transition cursor-pointer"
+              title="Создать готовый шаблон «Прогрев профиля (нагул кук)» (~3–5 мин)"
+            >
+              + Прогрев
             </button>
             <button
               type="button"
@@ -1079,6 +1164,54 @@ export function AutomationView({
                               {preset / 1000}с
                             </button>
                           ))}
+                        </div>
+                      )}
+
+                      {(kind === "waitRandom" || kind === "humanScroll") && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="text-zinc-500">
+                            {kind === "humanScroll"
+                              ? "Длительность чтения:"
+                              : "Случайная пауза:"}
+                          </span>
+                          <span className="text-zinc-400">от</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={120}
+                            value={Math.round((step.minMs ?? (kind === "humanScroll" ? 15000 : 3000)) / 1000)}
+                            onChange={(e) => {
+                              const sec = Math.max(1, Math.min(120, Number(e.target.value) || 3));
+                              const minMs = sec * 1000;
+                              updateStep(idx, {
+                                minMs,
+                                maxMs: Math.max(minMs, step.maxMs ?? minMs),
+                              });
+                            }}
+                            className="w-16 bg-zinc-950/90 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-zinc-100 text-center outline-none"
+                          />
+                          <span className="text-zinc-400">до</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={120}
+                            value={Math.round((step.maxMs ?? (kind === "humanScroll" ? 28000 : 8000)) / 1000)}
+                            onChange={(e) => {
+                              const sec = Math.max(1, Math.min(120, Number(e.target.value) || 8));
+                              const maxMs = sec * 1000;
+                              updateStep(idx, {
+                                maxMs: Math.max(maxMs, step.minMs ?? 1000),
+                              });
+                            }}
+                            className="w-16 bg-zinc-950/90 border border-zinc-800 rounded-lg px-2 py-1 text-xs text-zinc-100 text-center outline-none"
+                          />
+                          <span className="text-zinc-500">сек</span>
+                        </div>
+                      )}
+
+                      {kind === "clickRandomLink" && (
+                        <div className="text-[11px] text-zinc-400">
+                          Автоматически выбирает случайную видимую внутреннюю ссылку на текущем сайте (игнорируя кнопки входа/выхода) и плавно переходит по ней.
                         </div>
                       )}
 

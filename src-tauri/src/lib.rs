@@ -2056,6 +2056,17 @@ fn describe_automation_step(step: &automation::AutomationStep) -> String {
     let dynamic = match step.kind.as_str() {
         "goto" => format!("Открыть {}", step.url.trim()),
         "wait" => format!("Пауза {} мс", step.ms),
+        "waitRandom" => format!(
+            "Случайная пауза {}–{} с",
+            (step.min_ms / 1000).max(1),
+            (step.max_ms.max(step.min_ms) / 1000).max(1)
+        ),
+        "humanScroll" => format!(
+            "Плавное чтение {}–{} с",
+            (step.min_ms / 1000).max(3),
+            (step.max_ms.max(step.min_ms) / 1000).max(5)
+        ),
+        "clickRandomLink" => "Клик по случайной внутренней ссылке".to_string(),
         "waitFor" => format!("Ждать «{}»", step.selector.trim()),
         "click" => format!("Клик по «{}»", step.selector.trim()),
         "type" => {
@@ -2246,8 +2257,14 @@ async fn run_automation_internal(scenario_id: String, app: AppHandle) -> Result<
                         },
                     );
 
-                    if step.kind == "wait" {
-                        let target_ms = step.ms.clamp(50, 120_000);
+                    if step.kind == "wait" || step.kind == "waitRandom" {
+                        let target_ms = if step.kind == "waitRandom" {
+                            let lo = step.min_ms.clamp(500, 120_000);
+                            let hi = step.max_ms.max(lo).clamp(lo, 120_000);
+                            rand::thread_rng().gen_range(lo..=hi)
+                        } else {
+                            step.ms.clamp(50, 120_000)
+                        };
                         let mut remaining = target_ms;
                         while remaining > 0 {
                             if bridge.cancel_flag.load(Ordering::Relaxed) {
@@ -2268,7 +2285,7 @@ async fn run_automation_internal(scenario_id: String, app: AppHandle) -> Result<
                         }
                         if let Some(last) = step_logs.last_mut() {
                             last.status = "ok".to_string();
-                            last.detail = format!("Ожидание {target_ms} мс завершено");
+                            last.detail = format!("Пауза {:.1} с завершена", (target_ms as f64) / 1000.0);
                             last.duration_ms = step_started.elapsed().as_millis() as u64;
                         }
                         completed_count += 1;
@@ -2277,6 +2294,8 @@ async fn run_automation_internal(scenario_id: String, app: AppHandle) -> Result<
 
                     let timeout_ms = if step.kind == "waitFor" {
                         step.timeout_ms.clamp(2000, 30_000) + 4000
+                    } else if step.kind == "humanScroll" {
+                        step.max_ms.max(step.min_ms).clamp(5_000, 120_000) + 14_000
                     } else {
                         15_000
                     };

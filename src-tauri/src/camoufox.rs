@@ -869,6 +869,62 @@ function startRocketOneAutomationAgent(win) {{
           }})();
           return;
         }}
+        if (step.kind === "humanScroll") {{
+          const minD = Math.max(3000, Number(step.minMs || 12000));
+          const maxD = Math.max(minD, Number(step.maxMs || 25000));
+          const totalMs = Math.floor(minD + Math.random() * (maxD - minD));
+          const endAt = Date.now() + totalMs;
+          let moves = 0;
+          (function tick() {{
+            if (Date.now() >= endAt) {{
+              return done(true, "Плавное чтение: " + Math.round(totalMs / 1000) + " с (" + moves + " прокруток)");
+            }}
+            const maxY = Math.max(0, (content.document.body.scrollHeight || 1200) - content.window.innerHeight);
+            const curY = content.window.scrollY || 0;
+            // 18% chance to scroll slightly back up like a real reader re-reading a paragraph
+            const goUp = curY > 350 && (curY >= maxY - 80 || Math.random() < 0.18);
+            const dist = Math.floor(180 + Math.random() * 440) * (goUp ? -1 : 1);
+            content.window.scrollBy({{ top: dist, behavior: "smooth" }});
+            moves += 1;
+            const pause = Math.floor(1800 + Math.random() * 3400);
+            const nextDelay = Math.min(pause, Math.max(250, endAt - Date.now()));
+            content.setTimeout(tick, nextDelay);
+          }})();
+          return;
+        }}
+        if (step.kind === "clickRandomLink") {{
+          const doc = content.document;
+          const loc = content.location;
+          const origin = loc ? loc.origin : "";
+          const curHref = loc ? loc.href.split("#")[0] : "";
+          const anchors = Array.from(doc.querySelectorAll("a[href]")).filter((a) => {{
+            if (!isVisible(a)) return false;
+            const href = String(a.href || "").trim();
+            if (!href || !href.startsWith("http")) return false;
+            if (origin && !href.startsWith(origin)) return false;
+            if (href.split("#")[0] === curHref) return false;
+            const low = href.toLowerCase();
+            if (low.includes("login") || low.includes("signin") || low.includes("logout") || low.includes("register") || low.includes("signup") || low.includes("auth")) return false;
+            const txt = (a.innerText || a.textContent || "").trim();
+            return txt.length >= 4 && txt.length <= 140;
+          }});
+          if (anchors.length === 0) {{
+            return done(true, "Подходящих внутренних ссылок не найдено — шаг пропущен");
+          }}
+          const pick = anchors[Math.floor(Math.random() * Math.min(anchors.length, 30))];
+          const title = (pick.innerText || pick.textContent || "").trim().slice(0, 42);
+          pick.scrollIntoView({{ behavior: "smooth", block: "center" }});
+          content.setTimeout(() => {{
+            try {{
+              pick.removeAttribute("target");
+              pick.click();
+              done(true, "Переход по ссылке: «" + title + "»");
+            }} catch (e) {{
+              done(false, String(e));
+            }}
+          }}, 650);
+          return;
+        }}
         done(false, "Неизвестный тип шага: " + step.kind);
       }} catch (err) {{
         done(false, String(err));
@@ -903,6 +959,11 @@ function startRocketOneAutomationAgent(win) {{
         await postResult(cmdId, false, "MessageManager недоступен");
         return;
       }}
+      const frameTimeout = Math.max(
+        4000,
+        (step.timeoutMs || 8000) + 2000,
+        step.kind === "humanScroll" ? Math.max(step.maxMs || 25000, step.minMs || 12000) + 10000 : 0
+      );
       const res = await new Promise((resolve) => {{
         let settled = false;
         const timer = win.setTimeout(() => {{
@@ -911,7 +972,7 @@ function startRocketOneAutomationAgent(win) {{
             try {{ mm.removeMessageListener("RocketOne:AutoResult", onMsg); }} catch (e) {{}}
             resolve({{ ok: false, message: "Таймаут выполнения шага на странице" }});
           }}
-        }}, Math.max(4000, (step.timeoutMs || 8000) + 2000));
+        }}, frameTimeout);
         function onMsg(msg) {{
           if (msg.data && msg.data.cmdId === cmdId && !settled) {{
             settled = true;

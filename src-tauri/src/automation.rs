@@ -31,6 +31,10 @@ pub struct AutomationStep {
     pub press_enter: bool,
     #[serde(default = "default_wait_ms")]
     pub ms: u64,
+    #[serde(default = "default_min_ms")]
+    pub min_ms: u64,
+    #[serde(default = "default_max_ms")]
+    pub max_ms: u64,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
     /// "down" | "up" | "bottom" | "top" | "toElement"
@@ -47,6 +51,12 @@ fn default_match_by() -> String {
 }
 fn default_wait_ms() -> u64 {
     1500
+}
+fn default_min_ms() -> u64 {
+    3000
+}
+fn default_max_ms() -> u64 {
+    8000
 }
 fn default_timeout_ms() -> u64 {
     8000
@@ -390,6 +400,8 @@ fn create_sample_scenario() -> AutomationScenario {
                 clear_first: false,
                 press_enter: false,
                 ms: 1500,
+                min_ms: 3000,
+                max_ms: 8000,
                 timeout_ms: 8000,
                 scroll_mode: "down".into(),
                 pixels: 500,
@@ -406,6 +418,8 @@ fn create_sample_scenario() -> AutomationScenario {
                 clear_first: false,
                 press_enter: false,
                 ms: 2000,
+                min_ms: 3000,
+                max_ms: 8000,
                 timeout_ms: 8000,
                 scroll_mode: "down".into(),
                 pixels: 500,
@@ -422,6 +436,8 @@ fn create_sample_scenario() -> AutomationScenario {
                 clear_first: false,
                 press_enter: false,
                 ms: 1500,
+                min_ms: 3000,
+                max_ms: 8000,
                 timeout_ms: 8000,
                 scroll_mode: "down".into(),
                 pixels: 700,

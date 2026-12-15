@@ -181,6 +181,9 @@ export interface ProbeProgressPayload {
 export type AutomationStepKind =
   | "goto"
   | "wait"
+  | "waitRandom"
+  | "humanScroll"
+  | "clickRandomLink"
   | "waitFor"
   | "click"
   | "type"
@@ -198,6 +201,8 @@ export interface AutomationStep {
   clearFirst: boolean;
   pressEnter: boolean;
   ms: number;
+  minMs?: number;
+  maxMs?: number;
   timeoutMs: number;
   scrollMode: "down" | "up" | "bottom" | "top" | "toElement" | string;
   pixels: number;

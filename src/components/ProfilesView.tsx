@@ -27,9 +27,9 @@ import {
   Square,
   Trash2,
   Upload,
-  Wifi,
   X,
 } from "lucide-react";
+import { ProxyFieldsEditor } from "./ProxyFieldsEditor";
 import type {
   BrowserProfile,
   CreateProfilePayload,
@@ -1148,7 +1148,11 @@ export function ProfilesView({
                           <Archive className="w-3.5 h-3.5" />
                         </button>
                         <button
-                          onClick={() => setEditingProfile({ ...p })}
+                          onClick={() => {
+                            setProxyResult(null);
+                            setShowEditAdv(false);
+                            setEditingProfile({ ...p });
+                          }}
                           disabled={isBusy}
                           className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer disabled:opacity-30"
                           title="Редактировать профиль (название, прокси, заметки)"
@@ -1438,78 +1442,26 @@ export function ProfilesView({
                     }}
                   />
                 )}
-                <label className="block text-xs text-zinc-400">
-                  Адрес прокси (socks5://user:pass@ip:port или http://ip:port)
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={customProxy}
-                    onChange={(e) => {
-                      setCustomProxy(e.target.value);
-                      setProxyResult(null);
-                    }}
-                    placeholder="socks5://user:pass@123.45.67.89:1080"
-                    className="flex-1 bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={proxyChecking || !customProxy.trim()}
-                    onClick={() => handleCheckProxy(customProxy)}
-                    className="px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer disabled:opacity-40 flex items-center gap-1.5 shrink-0"
-                  >
-                    {proxyChecking ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Wifi className="w-3.5 h-3.5 gx-accent-text" />
-                    )}
-                    Проверить
-                  </button>
-                </div>
-
-                {webrtcIp && (
-                  <p className="text-[10px] text-emerald-400/90">
-                    Гео применено: WebRTC IP {webrtcIp}
-                    {geoLat != null && geoLon != null
-                      ? ` · координаты ${geoLat.toFixed(2)}, ${geoLon.toFixed(2)}`
-                      : ""}
-                  </p>
-                )}
-
-                {proxyResult && (
-                  <div
-                    className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
-                      proxyResult.ok
-                        ? "bg-emerald-950/40 border-emerald-800/50 text-emerald-300"
-                        : "bg-red-950/40 border-red-800/50 text-red-300"
-                    }`}
-                  >
-                    {proxyResult.ok ? (
-                      <>
-                        <span>
-                          <b className="text-white">{proxyResult.ip}</b> •{" "}
-                          {proxyResult.countryCode} {proxyResult.city || proxyResult.country} •{" "}
-                          {proxyResult.latencyMs} мс
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (proxyResult.timezone) setTimezone(proxyResult.timezone);
-                            if (proxyResult.language) setLanguage(proxyResult.language);
-                            setGeoLat(proxyResult.lat ?? null);
-                            setGeoLon(proxyResult.lon ?? null);
-                            setWebrtcIp(proxyResult.ip ?? null);
-                          }}
-                          className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold cursor-pointer"
-                        >
-                          Подобрать гео по IP
-                        </button>
-                      </>
-                    ) : (
-                      <span>{proxyResult.error || "Прокси не отвечает"}</span>
-                    )}
-                  </div>
-                )}
+                <ProxyFieldsEditor
+                  value={customProxy}
+                  onChange={(nextUrl) => {
+                    setCustomProxy(nextUrl);
+                    setProxyResult(null);
+                  }}
+                  checking={proxyChecking}
+                  checkResult={proxyResult}
+                  onCheck={handleCheckProxy}
+                  onApplyGeo={(res) => {
+                    if (res.timezone) setTimezone(res.timezone);
+                    if (res.language) setLanguage(res.language);
+                    setGeoLat(res.lat ?? null);
+                    setGeoLon(res.lon ?? null);
+                    setWebrtcIp(res.ip ?? null);
+                  }}
+                  appliedWebrtcIp={webrtcIp}
+                  appliedLat={geoLat}
+                  appliedLon={geoLon}
+                />
               </div>
             )}
 
@@ -1897,90 +1849,35 @@ export function ProfilesView({
                     }}
                   />
                 )}
-                <label className="block text-xs text-zinc-400">
-                  Адрес прокси
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={editingProfile.customProxy}
-                    onChange={(e) => {
-                      setProxyResult(null);
-                      setEditingProfile({
-                        ...editingProfile,
-                        customProxy: e.target.value,
-                      });
-                    }}
-                    placeholder="socks5://user:pass@1.2.3.4:1080 или http://..."
-                    className="flex-1 bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs text-white outline-none font-mono"
-                  />
-                  <button
-                    type="button"
-                    disabled={proxyChecking || !editingProfile.customProxy.trim()}
-                    onClick={() => handleCheckProxy(editingProfile.customProxy)}
-                    className="px-3 py-2 rounded-lg text-xs font-semibold bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition cursor-pointer disabled:opacity-40 flex items-center gap-1.5 shrink-0"
-                  >
-                    {proxyChecking ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Wifi className="w-3.5 h-3.5 gx-accent-text" />
-                    )}
-                    Проверить
-                  </button>
-                </div>
-
-                {editingProfile.fingerprint.webrtcIp && (
-                  <p className="text-[10px] text-emerald-400/90">
-                    Гео применено: WebRTC IP {editingProfile.fingerprint.webrtcIp}
-                    {editingProfile.fingerprint.geoLatitude != null &&
-                    editingProfile.fingerprint.geoLongitude != null
-                      ? ` · координаты ${editingProfile.fingerprint.geoLatitude.toFixed(2)}, ${editingProfile.fingerprint.geoLongitude.toFixed(2)}`
-                      : ""}
-                  </p>
-                )}
-
-                {proxyResult && (
-                  <div
-                    className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
-                      proxyResult.ok
-                        ? "bg-emerald-950/40 border-emerald-800/50 text-emerald-300"
-                        : "bg-red-950/40 border-red-800/50 text-red-300"
-                    }`}
-                  >
-                    {proxyResult.ok ? (
-                      <>
-                        <span>
-                          <b className="text-white">{proxyResult.ip}</b> •{" "}
-                          {proxyResult.countryCode} {proxyResult.city || proxyResult.country} •{" "}
-                          {proxyResult.latencyMs} мс
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditingProfile({
-                              ...editingProfile,
-                              fingerprint: {
-                                ...editingProfile.fingerprint,
-                                timezone:
-                                  proxyResult.timezone || editingProfile.fingerprint.timezone,
-                                language:
-                                  proxyResult.language || editingProfile.fingerprint.language,
-                                geoLatitude: proxyResult.lat ?? null,
-                                geoLongitude: proxyResult.lon ?? null,
-                                webrtcIp: proxyResult.ip ?? null,
-                              },
-                            })
-                          }
-                          className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold cursor-pointer"
-                        >
-                          Подобрать гео по IP
-                        </button>
-                      </>
-                    ) : (
-                      <span>{proxyResult.error || "Прокси не отвечает"}</span>
-                    )}
-                  </div>
-                )}
+                <ProxyFieldsEditor
+                  value={editingProfile.customProxy}
+                  onChange={(nextUrl) => {
+                    setProxyResult(null);
+                    setEditingProfile({
+                      ...editingProfile,
+                      customProxy: nextUrl,
+                    });
+                  }}
+                  checking={proxyChecking}
+                  checkResult={proxyResult}
+                  onCheck={handleCheckProxy}
+                  onApplyGeo={(res) =>
+                    setEditingProfile({
+                      ...editingProfile,
+                      fingerprint: {
+                        ...editingProfile.fingerprint,
+                        timezone: res.timezone || editingProfile.fingerprint.timezone,
+                        language: res.language || editingProfile.fingerprint.language,
+                        geoLatitude: res.lat ?? null,
+                        geoLongitude: res.lon ?? null,
+                        webrtcIp: res.ip ?? null,
+                      },
+                    })
+                  }
+                  appliedWebrtcIp={editingProfile.fingerprint.webrtcIp}
+                  appliedLat={editingProfile.fingerprint.geoLatitude}
+                  appliedLon={editingProfile.fingerprint.geoLongitude}
+                />
 
                 {runningIds.includes(editingProfile.id) && (
                   <p className="text-[11px] text-amber-400/90 mt-1">

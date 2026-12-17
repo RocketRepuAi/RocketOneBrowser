@@ -100,6 +100,7 @@ import type {
   BrowserProfile,
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
+  CreateProfilePayload,
   DeletedProfileEntry,
   EnvironmentStatus,
   GxTelemetry,
@@ -205,7 +206,7 @@ export function App() {
   const [busyApp, setBusyApp] = useState(false);
   const [busyCamoufox, setBusyCamoufox] = useState(false);
   const [busyZapret, setBusyZapret] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.7.0");
+  const [appVersion, setAppVersion] = useState("0.7.1");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
@@ -570,21 +571,7 @@ export function App() {
     }
   };
 
-  const handleCreateProfile = async (input: {
-    name: string;
-    tag: string;
-    tagColor: string;
-    status?: string;
-    networkMode: string;
-    customProxy: string;
-    osPreset: string;
-    timezone: string;
-    language: string;
-    geoLatitude?: number | null;
-    geoLongitude?: number | null;
-    webrtcIp?: string | null;
-    notes: string;
-  }) => {
+  const handleCreateProfile = async (input: CreateProfilePayload) => {
     await createProfile(input);
     setProfiles(await getProfiles());
   };

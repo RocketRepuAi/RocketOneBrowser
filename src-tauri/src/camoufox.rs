@@ -160,6 +160,7 @@ pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
                 geo_latitude: None,
                 geo_longitude: None,
                 webrtc_ip: None,
+                custom_user_agent: false,
             }
         }
         "linux" => {
@@ -190,6 +191,7 @@ pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
                 geo_latitude: None,
                 geo_longitude: None,
                 webrtc_ip: None,
+                custom_user_agent: false,
             }
         }
         _ => {
@@ -232,6 +234,7 @@ pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
                 geo_latitude: None,
                 geo_longitude: None,
                 webrtc_ip: None,
+                custom_user_agent: false,
             }
         }
     }
@@ -1396,7 +1399,11 @@ pub fn launch_camoufox_profile(
     install_camoufox_autoconfig(&exe, &speeddial_url);
     let fp = &profile.fingerprint;
     let engine_ver = extract_engine_version(cfg.installed_camoufox_version.as_deref());
-    let synced_ua = sync_ua_to_engine(&fp.user_agent, &engine_ver);
+    let synced_ua = if fp.custom_user_agent && !fp.user_agent.trim().is_empty() {
+        fp.user_agent.trim().to_string()
+    } else {
+        sync_ua_to_engine(&fp.user_agent, &engine_ver)
+    };
 
     let mut camou_map = serde_json::Map::new();
     camou_map.insert("navigator.userAgent".into(), serde_json::json!(synced_ua));

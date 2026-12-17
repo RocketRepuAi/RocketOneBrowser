@@ -10,6 +10,7 @@ import type {
   CamoufoxDownloadProgress,
   CamoufoxReleaseInfo,
   CatalogExtension,
+  CreateProfilePayload,
   DeletedProfileEntry,
   EnvironmentStatus,
   GxTelemetry,
@@ -38,21 +39,8 @@ export const getProfiles = () => invoke<BrowserProfile[]>("get_profiles");
 export const getDeletedProfiles = () =>
   invoke<DeletedProfileEntry[]>("get_deleted_profiles");
 export const getRunningProfiles = () => invoke<string[]>("get_running_profiles");
-export const createProfile = (input: {
-  name: string;
-  tag: string;
-  tagColor: string;
-  status?: string;
-  networkMode: string;
-  customProxy: string;
-  osPreset: string;
-  timezone: string;
-  language: string;
-  geoLatitude?: number | null;
-  geoLongitude?: number | null;
-  webrtcIp?: string | null;
-  notes: string;
-}) => invoke<BrowserProfile>("create_profile", { input });
+export const createProfile = (input: CreateProfilePayload) =>
+  invoke<BrowserProfile>("create_profile", { input });
 export const updateProfile = (profile: BrowserProfile) =>
   invoke<BrowserProfile>("update_profile", { profile });
 export const regenerateProfileFingerprint = (profileId: string, osPreset: string) =>

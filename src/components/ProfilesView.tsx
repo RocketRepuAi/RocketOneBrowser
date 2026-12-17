@@ -4,11 +4,14 @@ import {
   Archive,
   BookmarkPlus,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Cookie,
   Copy,
   Cpu,
   Dices,
+  FileUp,
   Globe,
   History,
   Layers,
@@ -29,6 +32,7 @@ import {
 } from "lucide-react";
 import type {
   BrowserProfile,
+  CreateProfilePayload,
   DeletedProfileEntry,
   EnvironmentStatus,
   ProxyCheckResult,
@@ -54,21 +58,7 @@ interface ProfilesViewProps {
   syncActive: boolean;
   onLaunch: (id: string) => Promise<void>;
   onStop: (id: string) => Promise<void>;
-  onCreate: (input: {
-    name: string;
-    tag: string;
-    tagColor: string;
-    status?: string;
-    networkMode: string;
-    customProxy: string;
-    osPreset: string;
-    timezone: string;
-    language: string;
-    geoLatitude?: number | null;
-    geoLongitude?: number | null;
-    webrtcIp?: string | null;
-    notes: string;
-  }) => Promise<void>;
+  onCreate: (input: CreateProfilePayload) => Promise<void>;
   onUpdate: (profile: BrowserProfile) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onRestore: (id: string) => Promise<void>;
@@ -84,6 +74,30 @@ type ConfirmAction =
   | { kind: "regen"; profile: BrowserProfile; isRunning: boolean }
   | { kind: "delete"; profile: BrowserProfile }
   | { kind: "purge"; entry: DeletedProfileEntry };
+
+const OS_VERSION_PRESETS: Record<string, Array<{ value: string; label: string }>> = {
+  windows: [
+    { value: "Windows NT 10.0; Win64; x64", label: "Windows 10 / 11 (NT 10.0, 64-bit)" },
+    { value: "Windows NT 6.3; Win64; x64", label: "Windows 8.1 (NT 6.3, 64-bit)" },
+    { value: "Windows NT 6.1; Win64; x64", label: "Windows 7 (NT 6.1, 64-bit)" },
+  ],
+  macos: [
+    { value: "Intel Mac OS X 10.15", label: "macOS 11–15 Sequoia/Sonoma (10.15)" },
+    { value: "Intel Mac OS X 10.14", label: "macOS Mojave (10.14)" },
+    { value: "Intel Mac OS X 10.13", label: "macOS High Sierra (10.13)" },
+  ],
+  linux: [
+    { value: "Linux x86_64", label: "Linux x86_64 (Ubuntu / Debian / Arch)" },
+  ],
+};
+
+function isNonGeckoUa(ua: string): boolean {
+  const s = ua.trim();
+  if (!s) return false;
+  if (/Chrome\/|Chromium\/|Edg\/|OPR\//i.test(s)) return true;
+  if (/Safari\//i.test(s) && !/Firefox\//i.test(s)) return true;
+  return false;
+}
 
 const PROFILE_STATUSES: Array<{
   id: string;
@@ -455,6 +469,35 @@ export function ProfilesView({
   const [geoLon, setGeoLon] = useState<number | null>(null);
   const [webrtcIp, setWebrtcIp] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
+  const [showCreateAdv, setShowCreateAdv] = useState(false);
+  const [showCreateCookies, setShowCreateCookies] = useState(false);
+  const [showEditAdv, setShowEditAdv] = useState(false);
+  const [customOscpu, setCustomOscpu] = useState("");
+  const [customUa, setCustomUa] = useState("");
+  const [customScreenW, setCustomScreenW] = useState("");
+  const [customScreenH, setCustomScreenH] = useState("");
+  const [customCpu, setCustomCpu] = useState("");
+  const [customRam, setCustomRam] = useState("");
+  const [customDpr, setCustomDpr] = useState("");
+  const [customGpuVendor, setCustomGpuVendor] = useState("");
+  const [customGpuRenderer, setCustomGpuRenderer] = useState("");
+  const [initialCookies, setInitialCookies] = useState("");
+
+  const handleLoadCookieFile = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    onLoaded: (text: string, fileName: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        onLoaded(reader.result, file.name);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
 
   const filteredProfiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -692,6 +735,16 @@ export function ProfilesView({
         geoLatitude: geoLat,
         geoLongitude: geoLon,
         webrtcIp,
+        userAgent: customUa.trim() || null,
+        oscpu: customOscpu.trim() || null,
+        screenWidth: customScreenW ? parseInt(customScreenW, 10) || null : null,
+        screenHeight: customScreenH ? parseInt(customScreenH, 10) || null : null,
+        cpuCores: customCpu ? parseInt(customCpu, 10) || null : null,
+        deviceMemory: customRam ? parseInt(customRam, 10) || null : null,
+        devicePixelRatio: customDpr ? parseFloat(customDpr) || null : null,
+        webglVendor: customGpuVendor.trim() || null,
+        webglRenderer: customGpuRenderer.trim() || null,
+        initialCookies: initialCookies.trim() || null,
         notes,
       });
       setName("");
@@ -699,6 +752,18 @@ export function ProfilesView({
       setGeoLat(null);
       setGeoLon(null);
       setWebrtcIp(null);
+      setCustomOscpu("");
+      setCustomUa("");
+      setCustomScreenW("");
+      setCustomScreenH("");
+      setCustomCpu("");
+      setCustomRam("");
+      setCustomDpr("");
+      setCustomGpuVendor("");
+      setCustomGpuRenderer("");
+      setInitialCookies("");
+      setShowCreateAdv(false);
+      setShowCreateCookies(false);
       setNotes("");
       setShowCreate(false);
     } catch (err) {
@@ -1256,7 +1321,7 @@ export function ProfilesView({
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
           <form
             onSubmit={handleCreateSubmit}
-            className="w-full max-w-md bg-[#13161a] border gx-accent-border rounded-2xl p-5 shadow-2xl space-y-3.5"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#13161a] border gx-accent-border rounded-2xl p-5 shadow-2xl space-y-3.5"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Новый антидетект-профиль</h3>
@@ -1459,6 +1524,216 @@ export function ProfilesView({
               />
             </div>
 
+            {/* Collapsible: Advanced Fingerprint (OS Version, User-Agent, Hardware) */}
+            <div className="rounded-xl border border-zinc-800/90 bg-[#0d1014] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowCreateAdv((v) => !v)}
+                className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-zinc-300 hover:text-white cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  {showCreateAdv ? (
+                    <ChevronDown className="w-3.5 h-3.5 gx-accent-text" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
+                  )}
+                  Версия ОС, User-Agent и железо (для купленных аккаунтов)
+                </span>
+                <span className="text-[10px] text-zinc-500">авто, если пусто</span>
+              </button>
+
+              {showCreateAdv && (
+                <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-zinc-800/70">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Конкретная версия ОС (oscpu)
+                    </label>
+                    <select
+                      value={
+                        (OS_VERSION_PRESETS[osPreset] ?? OS_VERSION_PRESETS.windows).some(
+                          (o) => o.value === customOscpu
+                        )
+                          ? customOscpu
+                          : ""
+                      }
+                      onChange={(e) => setCustomOscpu(e.target.value)}
+                      className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none mb-1.5"
+                    >
+                      <option value="">По умолчанию для выбранной ОС</option>
+                      {(OS_VERSION_PRESETS[osPreset] ?? OS_VERSION_PRESETS.windows).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={customOscpu}
+                      onChange={(e) => setCustomOscpu(e.target.value)}
+                      placeholder="Или введите свою строку oscpu (например: Windows NT 6.1; Win64; x64)"
+                      className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      User-Agent (оставьте пустым для безопасного авто-Gecko UA)
+                    </label>
+                    <input
+                      type="text"
+                      value={customUa}
+                      onChange={(e) => setCustomUa(e.target.value)}
+                      placeholder="Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0"
+                      className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                    />
+                    {isNonGeckoUa(customUa) && (
+                      <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-amber-950/40 border border-amber-700/50 text-[10px] text-amber-300 leading-relaxed">
+                        Внимание: это User-Agent от Chrome/Safari, а наш движок — Firefox (Gecko). Антифрод увидит несоответствие движка! Лучше оставить User-Agent пустым и подогнать только ОС, экран, CPU и видеокарту.
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Экран (ширина)</label>
+                      <input
+                        type="number"
+                        value={customScreenW}
+                        onChange={(e) => setCustomScreenW(e.target.value)}
+                        placeholder="1920"
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Экран (высота)</label>
+                      <input
+                        type="number"
+                        value={customScreenH}
+                        onChange={(e) => setCustomScreenH(e.target.value)}
+                        placeholder="1080"
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Масштаб (DPR)</label>
+                      <select
+                        value={customDpr}
+                        onChange={(e) => setCustomDpr(e.target.value)}
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-white outline-none"
+                      >
+                        <option value="">Авто</option>
+                        <option value="1">1.0</option>
+                        <option value="1.25">1.25</option>
+                        <option value="1.5">1.5</option>
+                        <option value="2">2.0 (Retina)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Ядра CPU</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={128}
+                        value={customCpu}
+                        onChange={(e) => setCustomCpu(e.target.value)}
+                        placeholder="8"
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">ОЗУ (ГБ)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={128}
+                        value={customRam}
+                        onChange={(e) => setCustomRam(e.target.value)}
+                        placeholder="16"
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">WebGL Vendor</label>
+                      <input
+                        type="text"
+                        value={customGpuVendor}
+                        onChange={(e) => setCustomGpuVendor(e.target.value)}
+                        placeholder="Google Inc. (NVIDIA)"
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">WebGL Renderer (GPU)</label>
+                      <input
+                        type="text"
+                        value={customGpuRenderer}
+                        onChange={(e) => setCustomGpuRenderer(e.target.value)}
+                        placeholder="ANGLE (NVIDIA, RTX 3060...)"
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Collapsible: Initial Cookies Import (JSON / Netscape .txt) */}
+            <div className="rounded-xl border border-zinc-800/90 bg-[#0d1014] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowCreateCookies((v) => !v)}
+                className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-zinc-300 hover:text-white cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  {showCreateCookies ? (
+                    <ChevronDown className="w-3.5 h-3.5 gx-accent-text" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
+                  )}
+                  <Cookie className="w-3.5 h-3.5 gx-accent-text" />
+                  Вставить куки при создании (JSON / Netscape .txt)
+                </span>
+                {initialCookies.trim() && (
+                  <span className="text-[10px] text-emerald-400">загружено</span>
+                )}
+              </button>
+
+              {showCreateCookies && (
+                <div className="px-3 pb-3 pt-1 space-y-2 border-t border-zinc-800/70">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-zinc-500">
+                      Куки автоматически применятся при первом открытии профиля
+                    </span>
+                    <label className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer flex items-center gap-1 shrink-0">
+                      <FileUp className="w-3 h-3 gx-accent-text" />
+                      Загрузить файл
+                      <input
+                        type="file"
+                        accept=".json,.txt"
+                        className="hidden"
+                        onChange={(e) =>
+                          handleLoadCookieFile(e, (text) => setInitialCookies(text))
+                        }
+                      />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={initialCookies}
+                    onChange={(e) => setInitialCookies(e.target.value)}
+                    placeholder='Вставьте JSON-массив кук [{"domain": ".facebook.com", ...}] или Netscape .txt'
+                    className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg p-2.5 text-[11px] font-mono text-zinc-200 outline-none resize-y"
+                  />
+                </div>
+              )}
+            </div>
+
             <div className="pt-2 flex justify-end gap-2">
               <button
                 type="button"
@@ -1499,7 +1774,7 @@ export function ProfilesView({
                 setError(String(err));
               }
             }}
-            className="w-full max-w-md bg-[#121418] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-4"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#121418] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1759,6 +2034,262 @@ export function ProfilesView({
                 options={LANGUAGE_OPTIONS}
                 placeholder="ru-RU, en-US, ko-KR..."
               />
+            </div>
+
+            {/* Collapsible: Advanced Fingerprint Editor (OS Version, User-Agent, Hardware) */}
+            <div className="rounded-xl border border-zinc-800/90 bg-[#0d1014] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowEditAdv((v) => !v)}
+                className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-zinc-300 hover:text-white cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  {showEditAdv ? (
+                    <ChevronDown className="w-3.5 h-3.5 gx-accent-text" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-500" />
+                  )}
+                  Версия ОС, User-Agent и железо
+                </span>
+                <span className="text-[10px] text-zinc-500">
+                  {editingProfile.fingerprint.screenWidth}×{editingProfile.fingerprint.screenHeight} · {editingProfile.fingerprint.cpuCores}c
+                </span>
+              </button>
+
+              {showEditAdv && (
+                <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-zinc-800/70">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Конкретная версия ОС (oscpu)
+                    </label>
+                    <select
+                      value={
+                        (
+                          OS_VERSION_PRESETS[editingProfile.fingerprint.osPreset] ??
+                          OS_VERSION_PRESETS.windows
+                        ).some((o) => o.value === (editingProfile.fingerprint.oscpu || ""))
+                          ? editingProfile.fingerprint.oscpu || ""
+                          : ""
+                      }
+                      onChange={(e) => {
+                        if (!e.target.value) return;
+                        setEditingProfile({
+                          ...editingProfile,
+                          fingerprint: {
+                            ...editingProfile.fingerprint,
+                            oscpu: e.target.value,
+                          },
+                        });
+                      }}
+                      className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none mb-1.5"
+                    >
+                      <option value="">— Выбрать пресет версии ОС —</option>
+                      {(
+                        OS_VERSION_PRESETS[editingProfile.fingerprint.osPreset] ??
+                        OS_VERSION_PRESETS.windows
+                      ).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={editingProfile.fingerprint.oscpu || ""}
+                      onChange={(e) =>
+                        setEditingProfile({
+                          ...editingProfile,
+                          fingerprint: {
+                            ...editingProfile.fingerprint,
+                            oscpu: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder="Windows NT 10.0; Win64; x64"
+                      className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] text-zinc-400">User-Agent</label>
+                      {editingProfile.fingerprint.customUserAgent && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingProfile({
+                              ...editingProfile,
+                              fingerprint: {
+                                ...editingProfile.fingerprint,
+                                customUserAgent: false,
+                              },
+                            })
+                          }
+                          className="text-[10px] text-sky-400 hover:underline cursor-pointer"
+                        >
+                          Вернуть авто-синхронизацию версии
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={editingProfile.fingerprint.userAgent}
+                      onChange={(e) =>
+                        setEditingProfile({
+                          ...editingProfile,
+                          fingerprint: {
+                            ...editingProfile.fingerprint,
+                            userAgent: e.target.value,
+                            customUserAgent: true,
+                          },
+                        })
+                      }
+                      className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                    />
+                    {isNonGeckoUa(editingProfile.fingerprint.userAgent) && (
+                      <div className="mt-1.5 px-2.5 py-1.5 rounded-lg bg-amber-950/40 border border-amber-700/50 text-[10px] text-amber-300 leading-relaxed">
+                        Внимание: это User-Agent от Chrome/Safari, а наш движок — Firefox (Gecko). Антифрод увидит несоответствие движка!
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Экран (ширина)</label>
+                      <input
+                        type="number"
+                        value={editingProfile.fingerprint.screenWidth}
+                        onChange={(e) =>
+                          setEditingProfile({
+                            ...editingProfile,
+                            fingerprint: {
+                              ...editingProfile.fingerprint,
+                              screenWidth: parseInt(e.target.value, 10) || 1920,
+                            },
+                          })
+                        }
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Экран (высота)</label>
+                      <input
+                        type="number"
+                        value={editingProfile.fingerprint.screenHeight}
+                        onChange={(e) =>
+                          setEditingProfile({
+                            ...editingProfile,
+                            fingerprint: {
+                              ...editingProfile.fingerprint,
+                              screenHeight: parseInt(e.target.value, 10) || 1080,
+                            },
+                          })
+                        }
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Масштаб (DPR)</label>
+                      <select
+                        value={String(editingProfile.fingerprint.devicePixelRatio ?? 1)}
+                        onChange={(e) =>
+                          setEditingProfile({
+                            ...editingProfile,
+                            fingerprint: {
+                              ...editingProfile.fingerprint,
+                              devicePixelRatio: parseFloat(e.target.value) || 1,
+                            },
+                          })
+                        }
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2 py-1.5 text-xs text-white outline-none"
+                      >
+                        <option value="1">1.0</option>
+                        <option value="1.25">1.25</option>
+                        <option value="1.5">1.5</option>
+                        <option value="2">2.0 (Retina)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">Ядра CPU</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={128}
+                        value={editingProfile.fingerprint.cpuCores}
+                        onChange={(e) =>
+                          setEditingProfile({
+                            ...editingProfile,
+                            fingerprint: {
+                              ...editingProfile.fingerprint,
+                              cpuCores: parseInt(e.target.value, 10) || 8,
+                            },
+                          })
+                        }
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">ОЗУ (ГБ)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={128}
+                        value={editingProfile.fingerprint.deviceMemory ?? 8}
+                        onChange={(e) =>
+                          setEditingProfile({
+                            ...editingProfile,
+                            fingerprint: {
+                              ...editingProfile.fingerprint,
+                              deviceMemory: parseInt(e.target.value, 10) || 8,
+                            },
+                          })
+                        }
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">WebGL Vendor</label>
+                      <input
+                        type="text"
+                        value={editingProfile.fingerprint.webglVendor}
+                        onChange={(e) =>
+                          setEditingProfile({
+                            ...editingProfile,
+                            fingerprint: {
+                              ...editingProfile.fingerprint,
+                              webglVendor: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-zinc-400 mb-1">WebGL Renderer (GPU)</label>
+                      <input
+                        type="text"
+                        value={editingProfile.fingerprint.webglRenderer}
+                        onChange={(e) =>
+                          setEditingProfile({
+                            ...editingProfile,
+                            fingerprint: {
+                              ...editingProfile.fingerprint,
+                              webglRenderer: e.target.value,
+                            },
+                          })
+                        }
+                        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-zinc-200 outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="pt-2 flex justify-end gap-2">
@@ -2172,6 +2703,24 @@ export function ProfilesView({
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <div className="flex items-center gap-2">
+                <label className="px-3 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer flex items-center gap-1.5">
+                  <FileUp className="w-3.5 h-3.5 gx-accent-text" />
+                  Загрузить файл
+                  <input
+                    type="file"
+                    accept=".json,.txt"
+                    className="hidden"
+                    onChange={(e) =>
+                      handleLoadCookieFile(e, (text, fileName) => {
+                        setCookieText(text);
+                        setCookieNotice({
+                          kind: "ok",
+                          text: `Файл «${fileName}» загружен — нажмите «Импортировать».`,
+                        });
+                      })
+                    }
+                  />
+                </label>
                 <button
                   type="button"
                   disabled={cookieBusy}

@@ -16,6 +16,33 @@ export interface ProfileFingerprint {
   webglVendor: string;
   webglRenderer: string;
   canvasOffset: number;
+  customUserAgent?: boolean;
+}
+
+export interface CreateProfilePayload {
+  name: string;
+  tag: string;
+  tagColor: string;
+  status?: string;
+  networkMode: string;
+  customProxy: string;
+  osPreset: string;
+  timezone: string;
+  language: string;
+  geoLatitude?: number | null;
+  geoLongitude?: number | null;
+  webrtcIp?: string | null;
+  userAgent?: string | null;
+  oscpu?: string | null;
+  screenWidth?: number | null;
+  screenHeight?: number | null;
+  cpuCores?: number | null;
+  deviceMemory?: number | null;
+  devicePixelRatio?: number | null;
+  webglVendor?: string | null;
+  webglRenderer?: string | null;
+  initialCookies?: string | null;
+  notes: string;
 }
 
 export type ProfileStatus = "new" | "warming" | "ready" | "active" | "checkpoint";

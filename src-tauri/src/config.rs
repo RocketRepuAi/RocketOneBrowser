@@ -28,6 +28,8 @@ pub struct ProfileFingerprint {
     pub geo_longitude: Option<f64>,
     #[serde(default)]
     pub webrtc_ip: Option<String>,
+    #[serde(default)]
+    pub custom_user_agent: bool,
 }
 
 fn default_device_memory() -> u8 {

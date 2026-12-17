@@ -485,6 +485,26 @@ struct CreateProfileInput {
     geo_longitude: Option<f64>,
     #[serde(default)]
     webrtc_ip: Option<String>,
+    #[serde(default)]
+    user_agent: Option<String>,
+    #[serde(default)]
+    oscpu: Option<String>,
+    #[serde(default)]
+    screen_width: Option<u32>,
+    #[serde(default)]
+    screen_height: Option<u32>,
+    #[serde(default)]
+    cpu_cores: Option<u32>,
+    #[serde(default)]
+    device_memory: Option<u8>,
+    #[serde(default)]
+    device_pixel_ratio: Option<f64>,
+    #[serde(default)]
+    webgl_vendor: Option<String>,
+    #[serde(default)]
+    webgl_renderer: Option<String>,
+    #[serde(default)]
+    initial_cookies: Option<String>,
     notes: String,
 }
 
@@ -508,6 +528,41 @@ async fn create_profile(
         .webrtc_ip
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+
+    if let Some(oscpu) = input.oscpu.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        // Also sync the OS token inside default UA if user did not pass a custom UA
+        if input.user_agent.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            if !fp.oscpu.is_empty() && fp.user_agent.contains(&fp.oscpu) {
+                fp.user_agent = fp.user_agent.replace(&fp.oscpu, &oscpu);
+            }
+        }
+        fp.oscpu = oscpu;
+    }
+    if let Some(ua) = input.user_agent.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        fp.user_agent = ua;
+        fp.custom_user_agent = true;
+    }
+    if let Some(sw) = input.screen_width.filter(|&w| w >= 800 && w <= 7680) {
+        fp.screen_width = sw;
+    }
+    if let Some(sh) = input.screen_height.filter(|&h| h >= 600 && h <= 4320) {
+        fp.screen_height = sh;
+    }
+    if let Some(cores) = input.cpu_cores.filter(|&c| c >= 1 && c <= 128) {
+        fp.cpu_cores = cores;
+    }
+    if let Some(mem) = input.device_memory.filter(|&m| m >= 1 && m <= 128) {
+        fp.device_memory = mem;
+    }
+    if let Some(dpr) = input.device_pixel_ratio.filter(|&d| d >= 0.75 && d <= 4.0) {
+        fp.device_pixel_ratio = dpr;
+    }
+    if let Some(vendor) = input.webgl_vendor.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        fp.webgl_vendor = vendor;
+    }
+    if let Some(renderer) = input.webgl_renderer.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        fp.webgl_renderer = renderer;
+    }
 
     let profile = BrowserProfile {
         id,
@@ -539,16 +594,35 @@ async fn create_profile(
     save_profiles(&list)?;
     drop(list);
 
+    let mut cookies_msg = String::new();
+    if let Some(raw_cookies) = input.initial_cookies.filter(|s| !s.trim().is_empty()) {
+        let pid_c = profile.id.clone();
+        match tokio::task::spawn_blocking(move || {
+            power_tools::stage_cookies_for_import(&pid_c, &raw_cookies)
+        })
+        .await
+        {
+            Ok(Ok(cnt)) => {
+                cookies_msg = format!(", загружено кук: {cnt}");
+            }
+            Ok(Err(e)) => {
+                return Err(format!("Профиль создан, но ошибка разбора кук: {e}"));
+            }
+            Err(_) => {}
+        }
+    }
+
     push_log(
         &app,
         &state,
         "success",
         format!(
-            "Создан профиль «{}» ({}, {}, {})",
+            "Создан профиль «{}» ({}, {}, {}{})",
             profile.name,
             profile.fingerprint.os_preset,
             profile.fingerprint.timezone,
-            profile.fingerprint.language
+            profile.fingerprint.language,
+            cookies_msg
         ),
     )
     .await;

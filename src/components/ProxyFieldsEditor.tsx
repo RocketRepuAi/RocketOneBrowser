@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Eye,
@@ -111,11 +111,22 @@ export function ProxyFieldsEditor({
   appliedLon,
 }: ProxyFieldsEditorProps) {
   const [showPass, setShowPass] = useState(false);
-  const parts = parseProxyString(value);
+  const [parts, setParts] = useState<ProxyParts>(() => parseProxyString(value));
+  const lastEmittedRef = useRef<string>(value);
+
+  useEffect(() => {
+    if (value !== lastEmittedRef.current) {
+      lastEmittedRef.current = value;
+      setParts(parseProxyString(value));
+    }
+  }, [value]);
 
   const updateParts = (patch: Partial<ProxyParts>) => {
     const next: ProxyParts = { ...parts, ...patch };
-    onChange(buildProxyString(next));
+    setParts(next);
+    const built = buildProxyString(next);
+    lastEmittedRef.current = built;
+    onChange(built);
   };
 
   // Smart paste: pasting "ip:port:user:pass" or "socks5://user:pass@ip:port" into Host auto-fills all 4 fields!
@@ -129,7 +140,10 @@ export function ProxyFieldsEditor({
         if (!/^(socks5h?|socks4|https?):\/\//i.test(text)) {
           parsed.scheme = parts.scheme;
         }
-        onChange(buildProxyString(parsed));
+        setParts(parsed);
+        const built = buildProxyString(parsed);
+        lastEmittedRef.current = built;
+        onChange(built);
       }
     }
   };

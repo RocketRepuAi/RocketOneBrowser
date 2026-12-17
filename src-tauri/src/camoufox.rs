@@ -472,29 +472,9 @@ pub fn kill_stray_camoufox() {
     }
 }
 
-/// Injects Opera GX theme (`userChrome.css`) and proxy/privacy/bookmarks/tab-groups preferences (`user.js`).
-pub fn prepare_profile_files(
-    profile: &BrowserProfile,
-    cfg: &AppConfig,
-    local_proxy_port: u16,
-) -> Result<(PathBuf, String), String> {
-    let pdir = profile_data_dir(&profile.id);
-    let chrome_dir = pdir.join("chrome");
-    fs::create_dir_all(&chrome_dir)
-        .map_err(|e| format!("Не удалось создать папку профиля: {e}"))?;
-
-    let accent = &cfg.accent_color;
-    let speeddial_url = crate::speeddial_server::speeddial_url();
-
-    // Remove legacy unused XPI if present (AutoConfig rocketone.cfg handles New Tab natively)
-    let legacy_xpi = pdir.join("extensions").join("newtab@rocketone.app.xpi");
-    if legacy_xpi.exists() {
-        let _ = fs::remove_file(&legacy_xpi);
-    }
-
-    // 1. Unified RocketOne theme for userChrome.css (matches top SessionTabStrip tabs & groups 1:1)
-    let user_chrome_css = format!(
-        r#"/* RocketOne Unified Theme */
+fn build_unified_chrome_css(accent: &str) -> String {
+    format!(
+        r#"/* RocketOne Unified Theme v2 (matches top SessionTabStrip 1:1) */
 :root,
 #main-window,
 #browser,
@@ -515,35 +495,46 @@ toolbar {{
 
 :root {{
   --rocket-accent: {accent};
-  --toolbar-bgcolor: #111316 !important;
+  --toolbar-bgcolor: #0f1115 !important;
   --lwt-accent-color: #090a0c !important;
   --lwt-text-color: #e4e4e7 !important;
-  --toolbar-field-background-color: #0e1014 !important;
+  --toolbar-field-background-color: #0c0e11 !important;
   --toolbar-field-border-color: #27272a !important;
   --toolbar-field-focus-border-color: var(--rocket-accent) !important;
   --tab-selected-bgcolor: #15181d !important;
-  --tab-min-height: 30px !important;
-  --tab-block-margin: 3px !important;
+  --tab-selected-textcolor: #ffffff !important;
+  --tab-min-height: 29px !important;
+  --tab-block-margin: 2px !important;
   --tab-border-radius: 8px !important;
+  --urlbar-border-radius: 8px !important;
+  --chrome-block-radius: 8px !important;
   --toolbarbutton-border-radius: 8px !important;
+  --border-radius-small: 6px !important;
+  --border-radius-medium: 8px !important;
+  --border-radius-large: 8px !important;
+  --border-radius-xlarge: 8px !important;
+  --tab-group-line-thickness: 0px !important;
 }}
 
 #navigator-toolbox {{
-  border-top: none !important;
+  border-top: 0 !important;
   border-bottom: 1px solid #1e2228 !important;
   background-color: #090a0c !important;
+  box-shadow: none !important;
 }}
 
 #TabsToolbar {{
   background-color: #090a0c !important;
   padding: 2px 6px 0 6px !important;
   min-height: 36px !important;
+  border-top: 0 !important;
 }}
 
 #nav-bar {{
   background-color: #0f1115 !important;
-  border-top: 1px solid rgba(39, 39, 42, 0.65) !important;
+  border-top: 1px solid rgba(39, 39, 42, 0.7) !important;
   padding-block: 2px !important;
+  box-shadow: none !important;
 }}
 
 .titlebar-buttonbox-container,
@@ -558,24 +549,27 @@ toolbar {{
   padding: 2px 8px !important;
 }}
 
-/* ---- Tabs: match top SessionTabStrip cards ---- */
-.tabbrowser-tab {{
+/* ---- Tabs: exact match with RocketOne top SessionTabStrip ---- */
+#tabbrowser-tabs .tabbrowser-tab {{
   padding-inline: 2px !important;
   color: #a1a1aa !important;
 }}
 
-.tabbrowser-tab:hover {{
+#tabbrowser-tabs .tabbrowser-tab:hover {{
   color: #e4e4e7 !important;
 }}
 
-.tabbrowser-tab[selected="true"] {{
+#tabbrowser-tabs .tabbrowser-tab[selected],
+#tabbrowser-tabs .tabbrowser-tab[selected="true"],
+#tabbrowser-tabs .tabbrowser-tab[visuallyselected] {{
   color: #ffffff !important;
 }}
 
-.tabbrowser-tab .tab-background {{
-  background-color: #0e1014 !important;
+#tabbrowser-tabs .tabbrowser-tab .tab-background {{
+  background: #0e1014 !important;
   background-image: none !important;
   border: 1px solid rgba(39, 39, 42, 0.85) !important;
+  border-image: none !important;
   border-radius: 8px 8px 0 0 !important;
   box-shadow: none !important;
   outline: none !important;
@@ -583,16 +577,25 @@ toolbar {{
   transition: background-color 140ms ease, border-color 140ms ease !important;
 }}
 
-.tabbrowser-tab:hover:not([selected="true"]) .tab-background {{
-  background-color: #13161c !important;
-  border-color: rgba(63, 63, 70, 0.9) !important;
+#tabbrowser-tabs .tabbrowser-tab .tab-background::before,
+#tabbrowser-tabs .tabbrowser-tab .tab-background::after {{
+  display: none !important;
+  content: none !important;
 }}
 
-.tabbrowser-tab[selected="true"] .tab-background {{
-  background-color: #15181d !important;
+#tabbrowser-tabs .tabbrowser-tab:hover:not([selected]):not([visuallyselected]) .tab-background {{
+  background: #13161c !important;
+  border-color: rgba(63, 63, 70, 0.95) !important;
+}}
+
+#tabbrowser-tabs .tabbrowser-tab[selected] .tab-background,
+#tabbrowser-tabs .tabbrowser-tab[selected="true"] .tab-background,
+#tabbrowser-tabs .tabbrowser-tab[visuallyselected] .tab-background {{
+  background: #15181d !important;
   background-image: none !important;
-  border: 1px solid color-mix(in srgb, var(--rocket-accent) 48%, #262a30) !important;
+  border: 1px solid color-mix(in srgb, var(--rocket-accent) 50%, #262a30) !important;
   border-top: 2px solid var(--rocket-accent) !important;
+  border-image: none !important;
   border-radius: 8px 8px 0 0 !important;
   box-shadow: none !important;
   outline: none !important;
@@ -603,7 +606,6 @@ toolbar {{
   font-weight: 500 !important;
 }}
 
-/* Chrome-style circular hover on tab close button */
 .tab-close-button {{
   border-radius: 9999px !important;
   padding: 3px !important;
@@ -619,7 +621,6 @@ toolbar {{
   opacity: 1 !important;
 }}
 
-/* New tab (+) button */
 #tabs-newtab-button,
 #new-tab-button {{
   border-radius: 9999px !important;
@@ -632,11 +633,11 @@ toolbar {{
   border-radius: 9999px !important;
 }}
 
-/* ---- Tab Groups: match RocketOne SessionTabStrip group container & colored pill ---- */
-tab-group {{
+/* ---- Tab Groups: exact match with RocketOne top group container & pill ---- */
+#tabbrowser-tabs tab-group {{
   display: flex !important;
   align-items: center !important;
-  background-color: rgba(24, 24, 27, 0.65) !important;
+  background: rgba(24, 24, 27, 0.65) !important;
   border: 1px solid rgba(39, 39, 42, 0.8) !important;
   border-radius: 8px !important;
   padding: 1px 4px !important;
@@ -644,29 +645,40 @@ tab-group {{
   gap: 2px !important;
 }}
 
-tab-group .tab-group-line {{
+#tabbrowser-tabs tab-group::before,
+#tabbrowser-tabs tab-group::after,
+#tabbrowser-tabs tab-group .tab-group-line,
+#tabbrowser-tabs tab-group .tab-group-label-container::before,
+#tabbrowser-tabs tab-group .tab-group-label-container::after {{
   display: none !important;
+  content: none !important;
+  height: 0 !important;
+  border: 0 !important;
 }}
 
-tab-group .tab-group-label-container {{
+#tabbrowser-tabs tab-group .tab-group-label-container {{
   display: flex !important;
   align-items: center !important;
   margin-inline: 0 3px !important;
   padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
 }}
 
-tab-group .tab-group-label {{
+#tabbrowser-tabs tab-group .tab-group-label {{
   display: inline-flex !important;
   align-items: center !important;
+  justify-content: center !important;
   gap: 6px !important;
-  background-color: color-mix(in srgb, var(--tab-group-color) 18%, #0e1014) !important;
-  border: 1px solid color-mix(in srgb, var(--tab-group-color) 55%, transparent) !important;
+  background: color-mix(in srgb, var(--tab-group-color) 18%, #0e1014) !important;
+  border: 1px solid color-mix(in srgb, var(--tab-group-color) 58%, transparent) !important;
   color: #ffffff !important;
   border-radius: 6px !important;
   padding: 2px 8px !important;
   min-height: 22px !important;
   max-height: 24px !important;
   min-width: 24px !important;
+  width: auto !important;
   font-size: 11px !important;
   font-weight: 600 !important;
   line-height: 1.2 !important;
@@ -675,7 +687,7 @@ tab-group .tab-group-label {{
   transition: background-color 140ms ease, border-color 140ms ease !important;
 }}
 
-tab-group .tab-group-label::before {{
+#tabbrowser-tabs tab-group .tab-group-label::before {{
   content: "" !important;
   display: inline-block !important;
   width: 8px !important;
@@ -685,44 +697,77 @@ tab-group .tab-group-label::before {{
   flex-shrink: 0 !important;
 }}
 
-tab-group .tab-group-label:hover {{
-  background-color: color-mix(in srgb, var(--tab-group-color) 30%, #15181d) !important;
+#tabbrowser-tabs tab-group .tab-group-label:hover {{
+  background: color-mix(in srgb, var(--tab-group-color) 30%, #15181d) !important;
   border-color: var(--tab-group-color) !important;
 }}
 
 /* Bottom group accent stripe on member tabs (exact match with top SessionTabStrip) */
-tab-group > .tabbrowser-tab .tab-background {{
+#tabbrowser-tabs tab-group .tabbrowser-tab .tab-background {{
   border-bottom: 2px solid var(--tab-group-color) !important;
 }}
 
 /* ---- Address bar ---- */
-#urlbar-background {{
+#urlbar,
+#urlbar-background,
+#urlbar-input-container {{
   border-radius: 8px !important;
+}}
+
+#urlbar-background {{
   background-color: #0c0e11 !important;
   border: 1px solid #27272a !important;
   box-shadow: none !important;
 }}
 
-#urlbar[focused="true"] > #urlbar-background {{
+#urlbar[focused="true"] > #urlbar-background,
+#urlbar[focused] > #urlbar-background {{
   border-color: color-mix(in srgb, var(--rocket-accent) 75%, #27272a) !important;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--rocket-accent) 30%, transparent) !important;
 }}
 "#
-    );
+    )
+}
+
+/// Injects unified RocketOne theme (`userChrome.css`) and proxy/privacy/bookmarks/tab-groups preferences (`user.js`).
+pub fn prepare_profile_files(
+    profile: &BrowserProfile,
+    cfg: &AppConfig,
+    local_proxy_port: u16,
+) -> Result<(PathBuf, String), String> {
+    let pdir = profile_data_dir(&profile.id);
+    let chrome_dir = pdir.join("chrome");
+    fs::create_dir_all(&chrome_dir)
+        .map_err(|e| format!("Не удалось создать папку профиля: {e}"))?;
+
+    let accent = &cfg.accent_color;
+    let speeddial_url = crate::speeddial_server::speeddial_url();
+
+    // Remove legacy unused XPI if present (AutoConfig rocketone.cfg handles New Tab natively)
+    let legacy_xpi = pdir.join("extensions").join("newtab@rocketone.app.xpi");
+    if legacy_xpi.exists() {
+        let _ = fs::remove_file(&legacy_xpi);
+    }
+
+    // 1. Unified RocketOne theme in userChrome.css
+    let user_chrome_css = build_unified_chrome_css(accent);
     let chrome_css_path = chrome_dir.join("userChrome.css");
     if fs::read_to_string(&chrome_css_path).ok().as_deref() != Some(user_chrome_css.as_str()) {
         fs::write(&chrome_css_path, user_chrome_css)
             .map_err(|e| format!("Не удалось записать userChrome.css: {e}"))?;
     }
 
-    // 2. user.js: Monolithic borderless client area (inTitlebar=0), GPU acceleration, warm caches, lazy tab restore
+    // 2. user.js: Monolithic borderless client area (inTitlebar=0), disable Nova pill UI, GPU accel, warm caches
     let api_token = crate::speeddial_server::api_token();
     let profile_id_escaped = profile.id.replace('"', "");
+    let accent_escaped = accent.replace('"', "");
     let user_js = format!(
         r#"// Managed by RocketOne Browser
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("browser.nova.enabled", false);
 user_pref("rocketone.profileId", "{profile_id_escaped}");
 user_pref("rocketone.apiToken", "{api_token}");
+user_pref("rocketone.accentColor", "{accent_escaped}");
 user_pref("browser.tabs.inTitlebar", 0);
 user_pref("browser.tabs.tabMinWidth", 42);
 user_pref("browser.tabs.tabClipWidth", 90);
@@ -807,6 +852,8 @@ pref("general.config.sandbox_enabled", false);
     }
 
     let url_no_slash = speeddial_url.trim_end_matches('/');
+    let unified_css_json = serde_json::to_string(&build_unified_chrome_css("__ROCKET_ACCENT__"))
+        .unwrap_or_else(|_| "\"\"".to_string());
     let rocketone_cfg = format!(
         r##"// RocketOne AutoConfig — New Tab Speed Dial + Local Automation Bridge
 try {{
@@ -835,6 +882,7 @@ try {{
         }}
         if (!subject.__rocketOneAutoStarted) {{
           subject.__rocketOneAutoStarted = true;
+          try {{ applyRocketOneChromeTheme(subject); }} catch (e) {{}}
           subject.setTimeout(() => startRocketOneAutomationAgent(subject), 3000);
           subject.setTimeout(() => syncRocketOneCookies(subject), 3500);
           subject.addEventListener("unload", () => {{ try {{ exportRocketOneCookiesNow(); }} catch (e) {{}} }}, {{ once: true }});
@@ -843,6 +891,22 @@ try {{
     }} catch (e) {{}}
   }}, "chrome-document-global-created");
 }} catch (e) {{}}
+
+function applyRocketOneChromeTheme(win) {{
+  try {{
+    const doc = win.document;
+    if (!doc || doc.getElementById("rocketone-unified-theme")) return;
+    let accent = "#fa1e4e";
+    try {{
+      const v = Services.prefs.getStringPref("rocketone.accentColor", "");
+      if (v) accent = v;
+    }} catch (e) {{}}
+    const style = doc.createElementNS("http://www.w3.org/1999/xhtml", "style");
+    style.id = "rocketone-unified-theme";
+    style.textContent = {unified_css_json}.replace(/__ROCKET_ACCENT__/g, accent);
+    (doc.head || doc.documentElement).appendChild(style);
+  }} catch (e) {{}}
+}}
 
 async function syncRocketOneCookies(win) {{
   try {{

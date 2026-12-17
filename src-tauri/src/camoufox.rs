@@ -492,9 +492,9 @@ pub fn prepare_profile_files(
         let _ = fs::remove_file(&legacy_xpi);
     }
 
-    // 1. Opera GX-inspired userChrome.css + hide duplicate titlebar buttons and Firefox Account icon
+    // 1. Unified RocketOne theme for userChrome.css (matches top SessionTabStrip tabs & groups 1:1)
     let user_chrome_css = format!(
-        r#"/* RocketOne GX Theme */
+        r#"/* RocketOne Unified Theme */
 :root,
 #main-window,
 #browser,
@@ -516,17 +516,34 @@ toolbar {{
 :root {{
   --rocket-accent: {accent};
   --toolbar-bgcolor: #111316 !important;
-  --lwt-accent-color: #0b0c0e !important;
-  --toolbar-field-background-color: #181b20 !important;
-  --toolbar-field-border-color: color-mix(in srgb, var(--rocket-accent) 40%, #2a2e34) !important;
+  --lwt-accent-color: #090a0c !important;
+  --lwt-text-color: #e4e4e7 !important;
+  --toolbar-field-background-color: #0e1014 !important;
+  --toolbar-field-border-color: #27272a !important;
   --toolbar-field-focus-border-color: var(--rocket-accent) !important;
-  --tab-selected-bgcolor: #171a1e !important;
+  --tab-selected-bgcolor: #15181d !important;
+  --tab-min-height: 30px !important;
+  --tab-block-margin: 3px !important;
+  --tab-border-radius: 8px !important;
+  --toolbarbutton-border-radius: 8px !important;
 }}
 
 #navigator-toolbox {{
-  border-top: 2px solid var(--rocket-accent) !important;
-  border-bottom: 1px solid color-mix(in srgb, var(--rocket-accent) 35%, #23272c) !important;
-  background-color: #0b0c0e !important;
+  border-top: none !important;
+  border-bottom: 1px solid #1e2228 !important;
+  background-color: #090a0c !important;
+}}
+
+#TabsToolbar {{
+  background-color: #090a0c !important;
+  padding: 2px 6px 0 6px !important;
+  min-height: 36px !important;
+}}
+
+#nav-bar {{
+  background-color: #0f1115 !important;
+  border-top: 1px solid rgba(39, 39, 42, 0.65) !important;
+  padding-block: 2px !important;
 }}
 
 .titlebar-buttonbox-container,
@@ -536,34 +553,159 @@ toolbar {{
 }}
 
 #PersonalToolbar {{
-  background-color: #0e1014 !important;
+  background-color: #0c0e12 !important;
   border-bottom: 1px solid #1e2228 !important;
-  padding: 2px 6px !important;
+  padding: 2px 8px !important;
 }}
 
+/* ---- Tabs: match top SessionTabStrip cards ---- */
+.tabbrowser-tab {{
+  padding-inline: 2px !important;
+  color: #a1a1aa !important;
+}}
+
+.tabbrowser-tab:hover {{
+  color: #e4e4e7 !important;
+}}
+
+.tabbrowser-tab[selected="true"] {{
+  color: #ffffff !important;
+}}
+
+.tabbrowser-tab .tab-background {{
+  background-color: #0e1014 !important;
+  background-image: none !important;
+  border: 1px solid rgba(39, 39, 42, 0.85) !important;
+  border-radius: 8px 8px 0 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  margin-block: 2px 1px !important;
+  transition: background-color 140ms ease, border-color 140ms ease !important;
+}}
+
+.tabbrowser-tab:hover:not([selected="true"]) .tab-background {{
+  background-color: #13161c !important;
+  border-color: rgba(63, 63, 70, 0.9) !important;
+}}
+
+.tabbrowser-tab[selected="true"] .tab-background {{
+  background-color: #15181d !important;
+  background-image: none !important;
+  border: 1px solid color-mix(in srgb, var(--rocket-accent) 48%, #262a30) !important;
+  border-top: 2px solid var(--rocket-accent) !important;
+  border-radius: 8px 8px 0 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+}}
+
+.tab-label {{
+  font-size: 12px !important;
+  font-weight: 500 !important;
+}}
+
+/* Chrome-style circular hover on tab close button */
 .tab-close-button {{
   border-radius: 9999px !important;
-  padding: 4px !important;
-  width: 20px !important;
-  height: 20px !important;
-  transition: background-color 120ms ease, color 120ms ease !important;
+  padding: 3px !important;
+  width: 18px !important;
+  height: 18px !important;
+  opacity: 0.75 !important;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease !important;
 }}
 
 .tab-close-button:hover {{
   background-color: rgba(255, 255, 255, 0.16) !important;
   color: #ffffff !important;
+  opacity: 1 !important;
 }}
 
-.tabbrowser-tab[selected="true"] .tab-background {{
-  border-top: 2px solid var(--rocket-accent) !important;
-  border-left: 1px solid color-mix(in srgb, var(--rocket-accent) 45%, transparent) !important;
-  border-right: 1px solid color-mix(in srgb, var(--rocket-accent) 45%, transparent) !important;
-  border-radius: 6px 6px 0 0 !important;
-  box-shadow: 0 -2px 12px color-mix(in srgb, var(--rocket-accent) 25%, transparent) !important;
+/* New tab (+) button */
+#tabs-newtab-button,
+#new-tab-button {{
+  border-radius: 9999px !important;
+  margin-inline: 2px !important;
 }}
 
+#tabs-newtab-button:hover > .toolbarbutton-icon,
+#new-tab-button:hover > .toolbarbutton-icon {{
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  border-radius: 9999px !important;
+}}
+
+/* ---- Tab Groups: match RocketOne SessionTabStrip group container & colored pill ---- */
+tab-group {{
+  display: flex !important;
+  align-items: center !important;
+  background-color: rgba(24, 24, 27, 0.65) !important;
+  border: 1px solid rgba(39, 39, 42, 0.8) !important;
+  border-radius: 8px !important;
+  padding: 1px 4px !important;
+  margin: 2px 3px 1px 3px !important;
+  gap: 2px !important;
+}}
+
+tab-group .tab-group-line {{
+  display: none !important;
+}}
+
+tab-group .tab-group-label-container {{
+  display: flex !important;
+  align-items: center !important;
+  margin-inline: 0 3px !important;
+  padding: 0 !important;
+}}
+
+tab-group .tab-group-label {{
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  background-color: color-mix(in srgb, var(--tab-group-color) 18%, #0e1014) !important;
+  border: 1px solid color-mix(in srgb, var(--tab-group-color) 55%, transparent) !important;
+  color: #ffffff !important;
+  border-radius: 6px !important;
+  padding: 2px 8px !important;
+  min-height: 22px !important;
+  max-height: 24px !important;
+  min-width: 24px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+  box-shadow: none !important;
+  outline: none !important;
+  transition: background-color 140ms ease, border-color 140ms ease !important;
+}}
+
+tab-group .tab-group-label::before {{
+  content: "" !important;
+  display: inline-block !important;
+  width: 8px !important;
+  height: 8px !important;
+  border-radius: 9999px !important;
+  background-color: var(--tab-group-color) !important;
+  flex-shrink: 0 !important;
+}}
+
+tab-group .tab-group-label:hover {{
+  background-color: color-mix(in srgb, var(--tab-group-color) 30%, #15181d) !important;
+  border-color: var(--tab-group-color) !important;
+}}
+
+/* Bottom group accent stripe on member tabs (exact match with top SessionTabStrip) */
+tab-group > .tabbrowser-tab .tab-background {{
+  border-bottom: 2px solid var(--tab-group-color) !important;
+}}
+
+/* ---- Address bar ---- */
 #urlbar-background {{
   border-radius: 8px !important;
+  background-color: #0c0e11 !important;
+  border: 1px solid #27272a !important;
+  box-shadow: none !important;
+}}
+
+#urlbar[focused="true"] > #urlbar-background {{
+  border-color: color-mix(in srgb, var(--rocket-accent) 75%, #27272a) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--rocket-accent) 30%, transparent) !important;
 }}
 "#
     );

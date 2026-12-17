@@ -466,6 +466,20 @@ async fn handle_http(mut stream: TcpStream, app: AppHandle) -> Result<(), String
             let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
             if let Ok(step) = serde_json::from_str::<crate::automation::AutomationStep>(body_str) {
                 let _ = app.emit("automation-recorded-step", &step);
+                // Live Action Synchronizer: mirror master actions to all selected slave profiles with natural jitter
+                let slaves = state.automation_bridge.get_all_sync_slaves().await;
+                if !slaves.is_empty() {
+                    let bridge = state.automation_bridge.clone();
+                    for (idx, slave_id) in slaves.into_iter().enumerate() {
+                        let b = bridge.clone();
+                        let st = step.clone();
+                        let jitter_ms: u64 = 120 + ((idx as u64) * 75) + (rand::thread_rng().gen_range(0..180));
+                        tauri::async_runtime::spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(jitter_ms)).await;
+                            let _ = b.dispatch_step(&slave_id, st, 8000).await;
+                        });
+                    }
+                }
                 write_response(&mut stream, "200 OK", "application/json", r#"{"ok":true}"#).await;
             } else {
                 write_response(&mut stream, "400 Bad Request", "text/plain", "bad step").await;

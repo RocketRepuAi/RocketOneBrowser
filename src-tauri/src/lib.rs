@@ -23,7 +23,7 @@ use config::{
     save_deleted_profiles, save_profiles, AppConfig, BrowserProfile, DeletedProfileEntry,
 };
 use gx_control::GxTelemetry;
-use power_tools::{CatalogExtension, ProxyCheckResult};
+use power_tools::{CatalogExtension, ProxyCheckResult, SavedProxy};
 use proxy_router::{BandwidthController, ProfileProxyHandle, UpstreamMode};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -123,6 +123,7 @@ pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub profiles: Mutex<Vec<BrowserProfile>>,
     pub deleted_profiles: Mutex<Vec<DeletedProfileEntry>>,
+    pub proxies: Mutex<Vec<SavedProxy>>,
     pub automations: Mutex<Vec<AutomationScenario>>,
     pub automation_bridge: Arc<AutomationBridge>,
     pub running_profiles: Mutex<HashMap<String, RunningProfile>>,
@@ -153,6 +154,7 @@ impl AppState {
         let cfg = load_config();
         let profiles = load_profiles();
         let deleted_profiles = load_deleted_profiles();
+        let proxies = power_tools::load_proxies();
         let automations = load_automations();
         let bw = Arc::new(BandwidthController::new());
         bw.set_limit_mbps(cfg.net_limit_enabled, cfg.net_limit_mbps);
@@ -161,6 +163,7 @@ impl AppState {
             config: Mutex::new(cfg),
             profiles: Mutex::new(profiles),
             deleted_profiles: Mutex::new(deleted_profiles),
+            proxies: Mutex::new(proxies),
             automations: Mutex::new(automations),
             automation_bridge: Arc::new(AutomationBridge::new()),
             running_profiles: Mutex::new(HashMap::new()),
@@ -467,6 +470,8 @@ struct CreateProfileInput {
     name: String,
     tag: String,
     tag_color: String,
+    #[serde(default)]
+    status: String,
     network_mode: String,
     custom_proxy: String,
     os_preset: String,
@@ -474,6 +479,12 @@ struct CreateProfileInput {
     timezone: String,
     #[serde(default)]
     language: String,
+    #[serde(default)]
+    geo_latitude: Option<f64>,
+    #[serde(default)]
+    geo_longitude: Option<f64>,
+    #[serde(default)]
+    webrtc_ip: Option<String>,
     notes: String,
 }
 
@@ -491,6 +502,13 @@ async fn create_profile(
     if !input.language.trim().is_empty() {
         fp.language = input.language.trim().to_string();
     }
+    fp.geo_latitude = input.geo_latitude;
+    fp.geo_longitude = input.geo_longitude;
+    fp.webrtc_ip = input
+        .webrtc_ip
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let profile = BrowserProfile {
         id,
         name: if input.name.trim().is_empty() {
@@ -504,6 +522,11 @@ async fn create_profile(
             input.tag.trim().to_string()
         },
         tag_color: input.tag_color,
+        status: if input.status.trim().is_empty() {
+            "new".to_string()
+        } else {
+            input.status.trim().to_string()
+        },
         network_mode: input.network_mode,
         custom_proxy: input.custom_proxy.trim().to_string(),
         notes: input.notes.trim().to_string(),
@@ -764,6 +787,7 @@ async fn launch_profile_internal(profile_id: String, app: AppHandle) -> Result<(
             name: "Без профиля".to_string(),
             tag: "Обычный".to_string(),
             tag_color: "#71717a".to_string(),
+            status: "active".to_string(),
             network_mode: "zapretone".to_string(),
             custom_proxy: String::new(),
             notes: String::new(),
@@ -2496,6 +2520,327 @@ async fn uninstall_catalog_extension(
     Ok(msg)
 }
 
+// ==================== v0.7.0: Proxy Manager, Bulk Create, Zip Backup, Action Synchronizer ====================
+
+#[tauri::command]
+async fn get_proxies(state: State<'_, AppState>) -> Result<Vec<SavedProxy>, String> {
+    Ok(state.proxies.lock().await.clone())
+}
+
+#[tauri::command]
+async fn add_proxies_bulk(
+    raw_lines: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedProxy>, String> {
+    let parsed = power_tools::parse_bulk_proxies(&raw_lines);
+    if parsed.is_empty() {
+        return Err("Не найдено ни одной валидной строки прокси.".to_string());
+    }
+    let mut added_count = 0usize;
+    let updated = {
+        let mut list = state.proxies.lock().await;
+        for px in parsed {
+            if !list.iter().any(|existing| existing.url == px.url) {
+                list.push(px);
+                added_count += 1;
+            }
+        }
+        power_tools::save_proxies(&list)?;
+        list.clone()
+    };
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("В менеджер прокси добавлено: {added_count}"),
+    )
+    .await;
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn delete_proxy(
+    proxy_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedProxy>, String> {
+    let mut list = state.proxies.lock().await;
+    list.retain(|p| p.id != proxy_id);
+    power_tools::save_proxies(&list)?;
+    Ok(list.clone())
+}
+
+#[tauri::command]
+async fn check_saved_proxy(
+    proxy_id: String,
+    state: State<'_, AppState>,
+) -> Result<SavedProxy, String> {
+    let url = {
+        let list = state.proxies.lock().await;
+        list.iter()
+            .find(|p| p.id == proxy_id)
+            .map(|p| p.url.clone())
+            .ok_or_else(|| "Прокси не найден".to_string())?
+    };
+    let res = power_tools::check_proxy_geo(&url).await;
+    let mut list = state.proxies.lock().await;
+    let target = list
+        .iter_mut()
+        .find(|p| p.id == proxy_id)
+        .ok_or_else(|| "Прокси не найден".to_string())?;
+    power_tools::apply_check_to_proxy(target, &res);
+    let updated = target.clone();
+    power_tools::save_proxies(&list)?;
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn check_all_proxies(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedProxy>, String> {
+    let items: Vec<(String, String)> = {
+        let list = state.proxies.lock().await;
+        list.iter().map(|p| (p.id.clone(), p.url.clone())).collect()
+    };
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let checks = futures_util::future::join_all(items.into_iter().map(|(id, url)| async move {
+        let res = power_tools::check_proxy_geo(&url).await;
+        (id, res)
+    }))
+    .await;
+
+    let mut ok_count = 0usize;
+    let updated = {
+        let mut list = state.proxies.lock().await;
+        for (id, res) in checks {
+            if res.ok {
+                ok_count += 1;
+            }
+            if let Some(px) = list.iter_mut().find(|p| p.id == id) {
+                power_tools::apply_check_to_proxy(px, &res);
+            }
+        }
+        power_tools::save_proxies(&list)?;
+        list.clone()
+    };
+
+    push_log(
+        &app,
+        &state,
+        "info",
+        format!("Проверка прокси завершена: рабочих {ok_count} из {}", updated.len()),
+    )
+    .await;
+    Ok(updated)
+}
+
+#[tauri::command]
+async fn bulk_create_profiles(
+    prefix: String,
+    count: u32,
+    os_preset: String,
+    tag: String,
+    tag_color: String,
+    assign_free_proxies: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<BrowserProfile>, String> {
+    let qty = count.clamp(1, 20) as usize;
+    let base_name = if prefix.trim().is_empty() {
+        "Аккаунт"
+    } else {
+        prefix.trim()
+    };
+    let clean_tag = if tag.trim().is_empty() {
+        "Ферма".to_string()
+    } else {
+        tag.trim().to_string()
+    };
+
+    let mut profiles = state.profiles.lock().await;
+    let proxies_snapshot = state.proxies.lock().await.clone();
+
+    let mut used_urls: std::collections::HashSet<String> = profiles
+        .iter()
+        .filter(|p| p.network_mode == "custom" && !p.custom_proxy.trim().is_empty())
+        .map(|p| p.custom_proxy.trim().to_string())
+        .collect();
+
+    let mut free_proxies: Vec<SavedProxy> = if assign_free_proxies {
+        proxies_snapshot
+            .into_iter()
+            .filter(|px| px.status != "error" && !used_urls.contains(px.url.trim()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Prefer verified "ok" proxies first
+    free_proxies.sort_by_key(|px| if px.status == "ok" { 0 } else { 1 });
+
+    let existing_count = profiles.len();
+    let mut created = Vec::with_capacity(qty);
+    let mut assigned_proxies = 0usize;
+
+    for i in 0..qty {
+        let id = format!("prof-{:x}", rand::thread_rng().gen::<u64>());
+        let mut fp = camoufox::generate_fingerprint(&os_preset);
+        let mut network_mode = "zapretone".to_string();
+        let mut custom_proxy = String::new();
+
+        if assign_free_proxies {
+            if let Some(px) = free_proxies.get(i) {
+                network_mode = "custom".to_string();
+                custom_proxy = px.url.clone();
+                used_urls.insert(px.url.clone());
+                assigned_proxies += 1;
+                if let Some(tz) = &px.timezone {
+                    if !tz.trim().is_empty() {
+                        fp.timezone = tz.clone();
+                    }
+                }
+                if let Some(lang) = &px.language {
+                    if !lang.trim().is_empty() {
+                        fp.language = lang.clone();
+                    }
+                }
+                fp.geo_latitude = px.lat;
+                fp.geo_longitude = px.lon;
+                fp.webrtc_ip = px.ip.clone();
+            }
+        }
+
+        let prof = BrowserProfile {
+            id,
+            name: format!("{base_name} #{}", existing_count + i + 1),
+            tag: clean_tag.clone(),
+            tag_color: tag_color.clone(),
+            status: "new".to_string(),
+            network_mode,
+            custom_proxy,
+            notes: String::new(),
+            created_at: Local::now().format("%d.%m.%Y").to_string(),
+            fingerprint: fp,
+        };
+        profiles.push(prof.clone());
+        created.push(prof);
+    }
+
+    save_profiles(&profiles)?;
+    drop(profiles);
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        if assign_free_proxies {
+            format!("Массово создано профилей: {qty} (привязано свободных прокси: {assigned_proxies})")
+        } else {
+            format!("Массово создано профилей: {qty}")
+        },
+    )
+    .await;
+    Ok(created)
+}
+
+#[tauri::command]
+async fn export_profile_zip(
+    profile_id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let profile = {
+        let list = state.profiles.lock().await;
+        list.iter()
+            .find(|p| p.id == profile_id)
+            .cloned()
+            .ok_or_else(|| "Профиль не найден".to_string())?
+    };
+    let name = profile.name.clone();
+    let zip_path = tokio::task::spawn_blocking(move || power_tools::export_profile_zip(&profile))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))??;
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("Бэкап профиля «{name}» сохранён: {zip_path}"),
+    )
+    .await;
+    Ok(zip_path)
+}
+
+#[tauri::command]
+async fn import_profile_zip(
+    zip_path: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BrowserProfile, String> {
+    let profile = tokio::task::spawn_blocking(move || power_tools::import_profile_zip(&zip_path))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))??;
+
+    {
+        let mut list = state.profiles.lock().await;
+        list.push(profile.clone());
+        save_profiles(&list)?;
+    }
+
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!("Импортирован профиль из бэкапа: «{}»", profile.name),
+    )
+    .await;
+    Ok(profile)
+}
+
+#[tauri::command]
+async fn start_action_sync(
+    master_id: String,
+    slave_ids: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let clean_slaves: Vec<String> = slave_ids
+        .into_iter()
+        .filter(|id| id != &master_id)
+        .collect();
+    if clean_slaves.is_empty() {
+        return Err("Выберите хотя бы один ведомый профиль для синхронизации.".to_string());
+    }
+    state
+        .automation_bridge
+        .set_sync(Some(master_id.clone()), clean_slaves.clone())
+        .await;
+    push_log(
+        &app,
+        &state,
+        "success",
+        format!(
+            "Синхронизатор действий запущен: ведущий + {} ведомых профилей",
+            clean_slaves.len()
+        ),
+    )
+    .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_action_sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.automation_bridge.set_sync(None, Vec::new()).await;
+    push_log(&app, &state, "info", "Синхронизатор действий остановлен").await;
+    Ok(())
+}
+
 /// Background 60s watchdog for:
 /// 1) Auto-Sleep hibernation of idle background profiles (saves 300-600 MB RAM per idle profile)
 /// 2) Interval timer scheduler for Automation scenarios
@@ -3143,6 +3488,16 @@ pub fn run() {
             list_extensions_catalog,
             install_catalog_extension,
             uninstall_catalog_extension,
+            get_proxies,
+            add_proxies_bulk,
+            delete_proxy,
+            check_saved_proxy,
+            check_all_proxies,
+            bulk_create_profiles,
+            export_profile_zip,
+            import_profile_zip,
+            start_action_sync,
+            stop_action_sync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RocketOne");

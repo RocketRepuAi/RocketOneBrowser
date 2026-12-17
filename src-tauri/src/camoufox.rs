@@ -120,86 +120,118 @@ pub fn generate_fingerprint(os_preset: &str) -> ProfileFingerprint {
         (1680, 1050),
         (1536, 864),
         (1440, 900),
+        (1366, 768),
     ];
     let (sw, sh) = resolutions[rng.gen_range(0..resolutions.len())];
     let cores_choices = [4, 6, 8, 12, 16];
     let cpu_cores = cores_choices[rng.gen_range(0..cores_choices.len())];
+    let mem_choices = [8u8, 16, 16, 32];
+    let device_memory = mem_choices[rng.gen_range(0..mem_choices.len())];
     let canvas_offset = rng.gen_range(-4..=4);
 
     match os_preset {
         "macos" => {
             let renderers = [
-                ("Apple", "Apple M2"),
-                ("Apple", "Apple M3"),
+                ("Apple", "Apple M1"),
                 ("Apple", "Apple M1 Pro"),
+                ("Apple", "Apple M2"),
+                ("Apple", "Apple M2 Pro"),
+                ("Apple", "Apple M3"),
+                ("Apple", "Apple M3 Pro"),
             ];
             let (vendor, renderer) = renderers[rng.gen_range(0..renderers.len())];
+            let mac_res = [(1440, 900), (1512, 982), (1728, 1117), (1680, 1050)];
+            let (msw, msh) = mac_res[rng.gen_range(0..mac_res.len())];
             ProfileFingerprint {
                 os_preset: "macos".to_string(),
                 user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:159.0) Gecko/20100101 Firefox/159.0".to_string(),
                 platform: "MacIntel".to_string(),
-                screen_width: sw,
-                screen_height: sh,
+                oscpu: "Intel Mac OS X 10.15".to_string(),
+                screen_width: msw,
+                screen_height: msh,
                 cpu_cores,
+                device_memory,
+                device_pixel_ratio: 2.0,
                 timezone: "Europe/Moscow".to_string(),
                 language: "ru-RU".to_string(),
                 webgl_vendor: vendor.to_string(),
                 webgl_renderer: renderer.to_string(),
                 canvas_offset,
+                geo_latitude: None,
+                geo_longitude: None,
+                webrtc_ip: None,
             }
         }
         "linux" => {
             let renderers = [
                 ("Mesa", "Mesa Intel(R) UHD Graphics 770"),
+                ("Mesa", "Mesa Intel(R) Iris(R) Xe Graphics"),
+                ("AMD", "AMD Radeon RX 6600 XT (radeonsi, navi23)"),
                 ("AMD", "AMD Radeon RX 6700 XT (radeonsi, navi22)"),
+                ("NVIDIA Corporation", "NVIDIA GeForce RTX 3060/PCIe/SSE2"),
+                ("NVIDIA Corporation", "NVIDIA GeForce RTX 4070/PCIe/SSE2"),
             ];
             let (vendor, renderer) = renderers[rng.gen_range(0..renderers.len())];
             ProfileFingerprint {
                 os_preset: "linux".to_string(),
                 user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:159.0) Gecko/20100101 Firefox/159.0".to_string(),
                 platform: "Linux x86_64".to_string(),
+                oscpu: "Linux x86_64".to_string(),
                 screen_width: sw,
                 screen_height: sh,
                 cpu_cores,
+                device_memory,
+                device_pixel_ratio: 1.0,
                 timezone: "Europe/Moscow".to_string(),
                 language: "ru-RU".to_string(),
                 webgl_vendor: vendor.to_string(),
                 webgl_renderer: renderer.to_string(),
                 canvas_offset,
+                geo_latitude: None,
+                geo_longitude: None,
+                webrtc_ip: None,
             }
         }
         _ => {
             let renderers = [
-                (
-                    "Google Inc. (NVIDIA)",
-                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)",
-                ),
-                (
-                    "Google Inc. (NVIDIA)",
-                    "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)",
-                ),
-                (
-                    "Google Inc. (AMD)",
-                    "ANGLE (AMD, AMD Radeon RX 6600 Direct3D11 vs_5_0 ps_5_0, D3D11)",
-                ),
-                (
-                    "Google Inc. (Intel)",
-                    "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)",
-                ),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 2060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Ti Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4060 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (NVIDIA)", "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 580 Series Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 6600 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 6700 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (AMD)", "ANGLE (AMD, AMD Radeon RX 7800 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) UHD Graphics 770 Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
+                ("Google Inc. (Intel)", "ANGLE (Intel, Intel(R) Arc(TM) A750 Graphics Direct3D11 vs_5_0 ps_5_0, D3D11)"),
             ];
             let (vendor, renderer) = renderers[rng.gen_range(0..renderers.len())];
+            let dpr_choices = [1.0, 1.0, 1.25, 1.5];
+            let dpr = dpr_choices[rng.gen_range(0..dpr_choices.len())];
             ProfileFingerprint {
                 os_preset: "windows".to_string(),
                 user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:159.0) Gecko/20100101 Firefox/159.0".to_string(),
                 platform: "Win32".to_string(),
+                oscpu: "Windows NT 10.0; Win64; x64".to_string(),
                 screen_width: sw,
                 screen_height: sh,
                 cpu_cores,
+                device_memory,
+                device_pixel_ratio: dpr,
                 timezone: "Europe/Moscow".to_string(),
                 language: "ru-RU".to_string(),
                 webgl_vendor: vendor.to_string(),
                 webgl_renderer: renderer.to_string(),
                 canvas_offset,
+                geo_latitude: None,
+                geo_longitude: None,
+                webrtc_ip: None,
             }
         }
     }
@@ -211,6 +243,7 @@ pub fn create_default_profile() -> BrowserProfile {
         name: "Основной".to_string(),
         tag: "Личный".to_string(),
         tag_color: "#7a8f52".to_string(),
+        status: "active".to_string(),
         network_mode: "zapretone".to_string(),
         custom_proxy: String::new(),
         notes: "Главный повседневный профиль с обходом блокировок".to_string(),
@@ -1365,21 +1398,35 @@ pub fn launch_camoufox_profile(
     let engine_ver = extract_engine_version(cfg.installed_camoufox_version.as_deref());
     let synced_ua = sync_ua_to_engine(&fp.user_agent, &engine_ver);
 
-    let camou_config = serde_json::json!({
-        "navigator.userAgent": synced_ua,
-        "navigator.platform": fp.platform,
-        "navigator.hardwareConcurrency": fp.cpu_cores,
-        "navigator.language": fp.language,
-        "navigator.languages": [fp.language, "en-US", "en"],
-        "screen.width": fp.screen_width,
-        "screen.height": fp.screen_height,
-        "screen.availWidth": fp.screen_width,
-        "screen.availHeight": fp.screen_height.saturating_sub(40),
-        "timezone": fp.timezone,
-        "webGl:vendor": fp.webgl_vendor,
-        "webGl:renderer": fp.webgl_renderer,
-        "canvas:aaOffset": fp.canvas_offset
-    });
+    let mut camou_map = serde_json::Map::new();
+    camou_map.insert("navigator.userAgent".into(), serde_json::json!(synced_ua));
+    camou_map.insert("navigator.platform".into(), serde_json::json!(fp.platform));
+    if !fp.oscpu.trim().is_empty() {
+        camou_map.insert("navigator.oscpu".into(), serde_json::json!(fp.oscpu));
+    }
+    camou_map.insert("navigator.hardwareConcurrency".into(), serde_json::json!(fp.cpu_cores));
+    camou_map.insert("navigator.language".into(), serde_json::json!(fp.language));
+    camou_map.insert("navigator.languages".into(), serde_json::json!([fp.language, "en-US", "en"]));
+    camou_map.insert("screen.width".into(), serde_json::json!(fp.screen_width));
+    camou_map.insert("screen.height".into(), serde_json::json!(fp.screen_height));
+    camou_map.insert("screen.availWidth".into(), serde_json::json!(fp.screen_width));
+    camou_map.insert("screen.availHeight".into(), serde_json::json!(fp.screen_height.saturating_sub(40)));
+    if fp.device_pixel_ratio > 0.5 {
+        camou_map.insert("window.devicePixelRatio".into(), serde_json::json!(fp.device_pixel_ratio));
+    }
+    camou_map.insert("timezone".into(), serde_json::json!(fp.timezone));
+    camou_map.insert("webGl:vendor".into(), serde_json::json!(fp.webgl_vendor));
+    camou_map.insert("webGl:renderer".into(), serde_json::json!(fp.webgl_renderer));
+    camou_map.insert("canvas:aaOffset".into(), serde_json::json!(fp.canvas_offset));
+    if let (Some(lat), Some(lon)) = (fp.geo_latitude, fp.geo_longitude) {
+        camou_map.insert("geolocation:latitude".into(), serde_json::json!(lat));
+        camou_map.insert("geolocation:longitude".into(), serde_json::json!(lon));
+        camou_map.insert("geolocation:accuracy".into(), serde_json::json!(45.0));
+    }
+    if let Some(ip) = fp.webrtc_ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        camou_map.insert("webrtc:ipv4".into(), serde_json::json!(ip));
+    }
+    let camou_config = serde_json::Value::Object(camou_map);
 
     let has_saved_session = pdir.join("sessionstore.jsonlz4").exists()
         || pdir.join("sessionstore-backups").join("recovery.jsonlz4").exists();

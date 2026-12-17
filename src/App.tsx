@@ -8,8 +8,10 @@ import {
   Minus,
   Palette,
   Puzzle,
+  Radio,
   Rocket,
   Search,
+  Server,
   Shield,
   Square,
   Terminal,
@@ -39,6 +41,7 @@ import {
   getEnvironmentStatus,
   getLogs,
   getProfiles,
+  getProxies,
   getRunningProfiles,
   getStartupFlags,
   getZapretStatus,
@@ -65,7 +68,9 @@ import {
   runAutomation,
   saveAutomation,
   setTelemetryActive,
+  startActionSync,
   startAutomationRecording,
+  stopActionSync,
   stopAutomationRecording,
   stopProfile,
   toggleProfileMenu,
@@ -82,6 +87,7 @@ import { ExtensionsView } from "./components/ExtensionsView";
 import { GxControlView } from "./components/GxControlView";
 import { LogsUpdatesView } from "./components/LogsUpdatesView";
 import { ProfilesView } from "./components/ProfilesView";
+import { ProxiesView } from "./components/ProxiesView";
 import { SessionTabStrip } from "./components/SessionTabStrip";
 import { SetupWizard } from "./components/SetupWizard";
 import { ThemePanelView } from "./components/ThemePanelView";
@@ -99,6 +105,7 @@ import type {
   GxTelemetry,
   LogEntry,
   ProbeProgressPayload,
+  SavedProxy,
   ZapretReleaseInfo,
   ZapretStatusSnapshot,
 } from "./types";
@@ -106,6 +113,7 @@ import type {
 type TabId =
   | "browser"
   | "profiles"
+  | "proxies"
   | "automation"
   | "extensions"
   | "gx"
@@ -173,6 +181,8 @@ export function App() {
   const [deletedProfiles, setDeletedProfiles] = useState<DeletedProfileEntry[]>(
     []
   );
+  const [proxies, setProxies] = useState<SavedProxy[]>([]);
+  const [syncActive, setSyncActive] = useState(false);
   const [automations, setAutomations] = useState<AutomationScenario[]>([]);
   const [automationProgress, setAutomationProgress] =
     useState<AutomationProgress | null>(null);
@@ -195,7 +205,7 @@ export function App() {
   const [busyApp, setBusyApp] = useState(false);
   const [busyCamoufox, setBusyCamoufox] = useState(false);
   const [busyZapret, setBusyZapret] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.6.4");
+  const [appVersion, setAppVersion] = useState("0.7.0");
   const [envLoaded, setEnvLoaded] = useState(false);
   const [showWizard, setShowWizard] = useState(false);
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
@@ -322,11 +332,12 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     if (!isTauri()) return;
-    const [c, e, p, dp, autos, r, z] = await Promise.all([
+    const [c, e, p, dp, px, autos, r, z] = await Promise.all([
       getConfig(),
       getEnvironmentStatus(),
       getProfiles(),
       getDeletedProfiles(),
+      getProxies(),
       getAutomations(),
       getRunningProfiles(),
       getZapretStatus(),
@@ -336,6 +347,7 @@ export function App() {
     setEnvLoaded(true);
     setProfiles(p);
     setDeletedProfiles(dp);
+    setProxies(px);
     setAutomations(autos);
     setRunningIds(r);
     setZapretStatus(z);
@@ -353,6 +365,7 @@ export function App() {
           e,
           p,
           dp,
+          px,
           autos,
           r,
           z,
@@ -365,6 +378,7 @@ export function App() {
           getEnvironmentStatus(),
           getProfiles(),
           getDeletedProfiles(),
+          getProxies(),
           getAutomations(),
           getRunningProfiles(),
           getZapretStatus(),
@@ -379,6 +393,7 @@ export function App() {
         setEnvLoaded(true);
         setProfiles(p);
         setDeletedProfiles(dp);
+        setProxies(px);
         setAutomations(autos);
         setRunningIds(r);
         setZapretStatus(z);
@@ -559,11 +574,15 @@ export function App() {
     name: string;
     tag: string;
     tagColor: string;
+    status?: string;
     networkMode: string;
     customProxy: string;
     osPreset: string;
     timezone: string;
     language: string;
+    geoLatitude?: number | null;
+    geoLongitude?: number | null;
+    webrtcIp?: string | null;
     notes: string;
   }) => {
     await createProfile(input);
@@ -709,7 +728,8 @@ export function App() {
     icon: typeof Layers;
     dot?: boolean;
   }> = [
-    { id: "profiles", label: "Профили", icon: Layers },
+    { id: "profiles", label: "Профили", icon: Layers, dot: syncActive },
+    { id: "proxies", label: "Прокси", icon: Server },
     {
       id: "automation",
       label: "Автоматизация",
@@ -744,6 +764,22 @@ export function App() {
         // logged in backend
       }
     }
+  }, []);
+
+  const handleStartSync = useCallback(
+    async (masterId: string, slaveIds: string[]) => {
+      if (!isTauri()) return;
+      await startActionSync(masterId, slaveIds);
+      setSyncActive(true);
+      await handleSwitchToProfile(masterId);
+    },
+    [handleSwitchToProfile]
+  );
+
+  const handleStopSync = useCallback(async () => {
+    if (!isTauri()) return;
+    await stopActionSync().catch(() => {});
+    setSyncActive(false);
   }, []);
 
   const handleStartRecording = useCallback(
@@ -881,6 +917,19 @@ export function App() {
         </div>
 
         <div className="flex items-center gap-2 text-[11px] shrink-0">
+          {/* Active Action Synchronizer quick stop pill */}
+          {syncActive && (
+            <button
+              type="button"
+              onClick={handleStopSync}
+              className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-rose-600 hover:bg-rose-500 text-white flex items-center gap-1.5 transition cursor-pointer shadow-lg shadow-rose-900/40"
+              title="Остановить синхронизацию действий между профилями"
+            >
+              <Radio className="w-3 h-3 animate-pulse" />
+              Синхр. · Стоп
+            </button>
+          )}
+
           {/* Active Macro Recorder quick stop pill */}
           {recordingScenarioId && (
             <button
@@ -1101,9 +1150,11 @@ export function App() {
             <ProfilesView
               profiles={profiles}
               deletedProfiles={deletedProfiles}
+              proxies={proxies}
               runningIds={runningIds}
               openTabIds={openTabIds}
               env={env}
+              syncActive={syncActive}
               onLaunch={handleLaunchProfile}
               onStop={handleStopProfile}
               onCreate={handleCreateProfile}
@@ -1112,7 +1163,18 @@ export function App() {
               onRestore={handleRestoreProfile}
               onPurgeDeleted={handlePurgeDeletedProfile}
               onRegenerateFingerprint={handleRegenFingerprint}
+              onProfilesReload={async () => {
+                if (isTauri()) setProfiles(await getProfiles());
+              }}
+              onStartSync={handleStartSync}
+              onStopSync={handleStopSync}
               onOpenWizard={() => setShowWizard(true)}
+            />
+          ) : tab === "proxies" ? (
+            <ProxiesView
+              proxies={proxies}
+              profiles={profiles}
+              onProxiesChanged={setProxies}
             />
           ) : tab === "automation" ? (
             <AutomationView

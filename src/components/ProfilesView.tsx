@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   BookmarkPlus,
   Check,
   Clock,
@@ -10,15 +11,19 @@ import {
   Dices,
   Globe,
   History,
+  Layers,
   Loader2,
   Monitor,
   Pencil,
   Play,
   Plus,
+  Radio,
   RotateCcw,
+  Search,
   Shield,
   Square,
   Trash2,
+  Upload,
   Wifi,
   X,
 } from "lucide-react";
@@ -27,31 +32,41 @@ import type {
   DeletedProfileEntry,
   EnvironmentStatus,
   ProxyCheckResult,
+  SavedProxy,
 } from "../types";
 import {
+  bulkCreateProfiles,
   checkProxyGeo,
   exportProfileCookies,
+  exportProfileZip,
   importChromeBookmarks,
   importProfileCookies,
+  importProfileZip,
 } from "../api";
 
 interface ProfilesViewProps {
   profiles: BrowserProfile[];
   deletedProfiles: DeletedProfileEntry[];
+  proxies: SavedProxy[];
   runningIds: string[];
   openTabIds: string[];
   env: EnvironmentStatus;
+  syncActive: boolean;
   onLaunch: (id: string) => Promise<void>;
   onStop: (id: string) => Promise<void>;
   onCreate: (input: {
     name: string;
     tag: string;
     tagColor: string;
+    status?: string;
     networkMode: string;
     customProxy: string;
     osPreset: string;
     timezone: string;
     language: string;
+    geoLatitude?: number | null;
+    geoLongitude?: number | null;
+    webrtcIp?: string | null;
     notes: string;
   }) => Promise<void>;
   onUpdate: (profile: BrowserProfile) => Promise<void>;
@@ -59,6 +74,9 @@ interface ProfilesViewProps {
   onRestore: (id: string) => Promise<void>;
   onPurgeDeleted: (id: string) => Promise<void>;
   onRegenerateFingerprint: (id: string, osPreset: string) => Promise<void>;
+  onProfilesReload: () => Promise<void>;
+  onStartSync: (masterId: string, slaveIds: string[]) => Promise<void>;
+  onStopSync: () => Promise<void>;
   onOpenWizard: () => void;
 }
 
@@ -66,6 +84,18 @@ type ConfirmAction =
   | { kind: "regen"; profile: BrowserProfile; isRunning: boolean }
   | { kind: "delete"; profile: BrowserProfile }
   | { kind: "purge"; entry: DeletedProfileEntry };
+
+const PROFILE_STATUSES: Array<{
+  id: string;
+  label: string;
+  cls: string;
+}> = [
+  { id: "new", label: "Новый", cls: "bg-zinc-800 text-zinc-300 border-zinc-700" },
+  { id: "warming", label: "Прогрев", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" },
+  { id: "ready", label: "Готов", cls: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30" },
+  { id: "active", label: "В работе", cls: "bg-sky-500/15 text-sky-300 border-sky-500/30" },
+  { id: "checkpoint", label: "Чекпоинт", cls: "bg-rose-500/15 text-rose-300 border-rose-500/30" },
+];
 
 const TAG_COLORS = [
   "#7a8f52",
@@ -295,12 +325,67 @@ function SearchableCombobox({
   );
 }
 
+function ProxyPoolPicker({
+  proxies,
+  profiles,
+  currentUrl,
+  onPick,
+}: {
+  proxies: SavedProxy[];
+  profiles: BrowserProfile[];
+  currentUrl: string;
+  onPick: (px: SavedProxy) => void;
+}) {
+  const usedUrls = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of profiles) {
+      if (p.networkMode === "custom" && p.customProxy.trim()) {
+        set.add(p.customProxy.trim());
+      }
+    }
+    return set;
+  }, [profiles]);
+
+  const selectedId = proxies.find((px) => px.url === currentUrl.trim())?.id ?? "";
+
+  return (
+    <div>
+      <label className="block text-xs text-zinc-400 mb-1">
+        Выбрать из менеджера прокси
+      </label>
+      <select
+        value={selectedId}
+        onChange={(e) => {
+          const px = proxies.find((x) => x.id === e.target.value);
+          if (px) onPick(px);
+        }}
+        className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white outline-none"
+      >
+        <option value="">— Ввести вручную —</option>
+        {proxies.map((px) => {
+          const busy = usedUrls.has(px.url.trim());
+          const statusMark = px.status === "ok" ? "✓" : px.status === "error" ? "✗" : "•";
+          const geo = [px.countryCode, px.city].filter(Boolean).join(" ");
+          const ping = px.status === "ok" && px.latencyMs != null ? ` · ${px.latencyMs} мс` : "";
+          return (
+            <option key={px.id} value={px.id}>
+              {`${statusMark} ${px.name}${geo ? ` · ${geo}` : ""}${ping}${busy ? " · занят" : ""}`}
+            </option>
+          );
+        })}
+      </select>
+    </div>
+  );
+}
+
 export function ProfilesView({
   profiles,
   deletedProfiles,
+  proxies,
   runningIds,
   openTabIds,
   env,
+  syncActive,
   onLaunch,
   onStop,
   onCreate,
@@ -309,11 +394,19 @@ export function ProfilesView({
   onRestore,
   onPurgeDeleted,
   onRegenerateFingerprint,
+  onProfilesReload,
+  onStartSync,
+  onStopSync,
   onOpenWizard,
 }: ProfilesViewProps) {
   const [subTab, setSubTab] = useState<"active" | "history">("active");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const timezoneOptions = useMemo(() => buildAllTimezones(), []);
   const [showCreate, setShowCreate] = useState(false);
+  const [showBulkCreate, setShowBulkCreate] = useState(false);
+  const [showImportZip, setShowImportZip] = useState(false);
+  const [showSyncModal, setShowSyncModal] = useState(false);
   const [editingProfile, setEditingProfile] = useState<BrowserProfile | null>(
     null
   );
@@ -332,6 +425,23 @@ export function ProfilesView({
   const [cookieBusy, setCookieBusy] = useState(false);
   const [cookieNotice, setCookieNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
+  // Bulk Create state
+  const [bulkPrefix, setBulkPrefix] = useState("Аккаунт");
+  const [bulkCount, setBulkCount] = useState(5);
+  const [bulkOs, setBulkOs] = useState("windows");
+  const [bulkTag, setBulkTag] = useState("Ферма");
+  const [bulkColor, setBulkColor] = useState("#3b82f6");
+  const [bulkAssignProxies, setBulkAssignProxies] = useState(true);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Zip Import state
+  const [zipImportPath, setZipImportPath] = useState("");
+  const [zipBusy, setZipBusy] = useState(false);
+
+  // Action Synchronizer modal state
+  const [syncMasterId, setSyncMasterId] = useState("");
+  const [syncSlaveIds, setSyncSlaveIds] = useState<string[]>([]);
+
   // Create form state
   const [name, setName] = useState("");
   const [tag, setTag] = useState("Личный");
@@ -341,7 +451,93 @@ export function ProfilesView({
   const [osPreset, setOsPreset] = useState("windows");
   const [timezone, setTimezone] = useState("Europe/Moscow");
   const [language, setLanguage] = useState("ru-RU");
+  const [geoLat, setGeoLat] = useState<number | null>(null);
+  const [geoLon, setGeoLon] = useState<number | null>(null);
+  const [webrtcIp, setWebrtcIp] = useState<string | null>(null);
   const [notes, setNotes] = useState("");
+
+  const filteredProfiles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return profiles.filter((p) => {
+      const st = p.status || "new";
+      if (statusFilter !== "all" && st !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.tag.toLowerCase().includes(q) ||
+        p.notes.toLowerCase().includes(q) ||
+        p.customProxy.toLowerCase().includes(q)
+      );
+    });
+  }, [profiles, searchQuery, statusFilter]);
+
+  const runningRegularProfiles = useMemo(
+    () => profiles.filter((p) => runningIds.includes(p.id)),
+    [profiles, runningIds]
+  );
+
+  const handleBulkCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBulkBusy(true);
+    setError(null);
+    try {
+      const created = await bulkCreateProfiles({
+        prefix: bulkPrefix,
+        count: bulkCount,
+        osPreset: bulkOs,
+        tag: bulkTag,
+        tagColor: bulkColor,
+        assignFreeProxies: bulkAssignProxies,
+      });
+      await onProfilesReload();
+      setShowBulkCreate(false);
+      setNotice(`Массово создано профилей: ${created.length}`);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleExportZip = async (p: BrowserProfile) => {
+    setError(null);
+    setBusyId(p.id);
+    try {
+      const path = await exportProfileZip(p.id);
+      setNotice(`Бэкап «${p.name}» сохранён: ${path}`);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleImportZipSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!zipImportPath.trim()) return;
+    setZipBusy(true);
+    setError(null);
+    try {
+      const imported = await importProfileZip(zipImportPath);
+      await onProfilesReload();
+      setZipImportPath("");
+      setShowImportZip(false);
+      setNotice(`Профиль «${imported.name}» успешно импортирован из .zip!`);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setZipBusy(false);
+    }
+  };
+
+  const openSyncModal = () => {
+    const running = runningRegularProfiles;
+    const master = running[0]?.id ?? "";
+    const slaves = running.slice(1).map((p) => p.id);
+    setSyncMasterId(master);
+    setSyncSlaveIds(slaves);
+    setShowSyncModal(true);
+  };
 
   const handleCheckProxy = async (proxyUrl: string) => {
     setProxyChecking(true);
@@ -493,10 +689,16 @@ export function ProfilesView({
         osPreset,
         timezone,
         language,
+        geoLatitude: geoLat,
+        geoLongitude: geoLon,
+        webrtcIp,
         notes,
       });
       setName("");
       setCustomProxy("");
+      setGeoLat(null);
+      setGeoLon(null);
+      setWebrtcIp(null);
       setNotes("");
       setShowCreate(false);
     } catch (err) {
@@ -507,7 +709,7 @@ export function ProfilesView({
   return (
     <div className="h-full flex flex-col p-6 overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between gap-4 mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
           <h2 className="text-xl font-bold text-white tracking-tight">
             Профили браузера
@@ -517,7 +719,7 @@ export function ProfilesView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {/* Active vs History Sub-tabs */}
           <div className="flex items-center p-1 rounded-lg bg-[#121418] border border-zinc-800 text-xs">
             <button
@@ -547,6 +749,30 @@ export function ProfilesView({
 
           <button
             type="button"
+            onClick={openSyncModal}
+            className={`px-3 py-2 rounded-lg text-xs font-medium border transition cursor-pointer flex items-center gap-1.5 ${
+              syncActive
+                ? "bg-rose-500/20 border-rose-500/50 text-rose-200 animate-pulse"
+                : "bg-[#121418] hover:bg-zinc-800 border-zinc-800 text-zinc-200"
+            }`}
+            title="Синхронизатор действий: повторяйте клики и ввод текста сразу на нескольких профилях"
+          >
+            <Radio className="w-3.5 h-3.5 gx-accent-text" />
+            {syncActive ? "Синхр. активна" : "Синхронизатор"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowImportZip(true)}
+            className="px-3 py-2 rounded-lg text-xs font-medium bg-[#121418] hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer flex items-center gap-1.5"
+            title="Восстановить профиль из .zip бэкапа"
+          >
+            <Upload className="w-3.5 h-3.5 text-sky-400" />
+            Импорт .zip
+          </button>
+
+          <button
+            type="button"
             onClick={handleImportChrome}
             className="px-3 py-2 rounded-lg text-xs font-medium bg-[#121418] hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer flex items-center gap-1.5"
             title="Импортировать закладки из Google Chrome / Edge / Brave на новую вкладку"
@@ -556,8 +782,21 @@ export function ProfilesView({
           </button>
 
           <button
+            type="button"
+            onClick={() => setShowBulkCreate(true)}
+            className="px-3 py-2 rounded-lg text-xs font-medium bg-[#121418] hover:bg-zinc-800 border border-zinc-800 text-zinc-200 transition cursor-pointer flex items-center gap-1.5"
+            title="Массово создать от 2 до 20 профилей с авто-раздачей прокси"
+          >
+            <Layers className="w-3.5 h-3.5 text-amber-400" />
+            Массово (+N)
+          </button>
+
+          <button
             onClick={() => {
               setProxyResult(null);
+              setGeoLat(null);
+              setGeoLon(null);
+              setWebrtcIp(null);
               setShowCreate(true);
             }}
             className="px-4 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 transition cursor-pointer flex items-center gap-1.5 gx-accent-glow"
@@ -720,11 +959,56 @@ export function ProfilesView({
             </div>
           )}
 
+          {/* Search & Status Filter bar */}
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[200px] max-w-xs">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Поиск по имени, тегу, прокси..."
+                className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#121418] border border-zinc-800 focus:border-[var(--accent)] text-xs text-white placeholder-zinc-500 outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setStatusFilter("all")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+                  statusFilter === "all"
+                    ? "gx-accent-soft text-white gx-accent-border"
+                    : "bg-[#121418] text-zinc-400 border-zinc-800 hover:text-zinc-200"
+                }`}
+              >
+                Все ({profiles.length})
+              </button>
+              {PROFILE_STATUSES.map((st) => {
+                const cnt = profiles.filter((p) => (p.status || "new") === st.id).length;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => setStatusFilter(st.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+                      statusFilter === st.id
+                        ? st.cls
+                        : "bg-[#121418] text-zinc-400 border-zinc-800 hover:text-zinc-200"
+                    }`}
+                  >
+                    {st.label} ({cnt})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Profile cards grid */}
           <div className="flex-1 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-3.5 content-start pr-1">
-            {profiles.map((p) => {
+            {filteredProfiles.map((p) => {
               const isRunning = runningIds.includes(p.id);
               const isBusy = busyId === p.id;
+              const currentStatus = PROFILE_STATUSES.find((s) => s.id === (p.status || "new")) ?? PROFILE_STATUSES[0];
               const netText =
                 p.networkMode === "zapretone"
                   ? "ZapretOne"
@@ -752,7 +1036,7 @@ export function ProfilesView({
                           <div className="text-sm font-semibold text-white truncate">
                             {p.name}
                           </div>
-                          <div className="flex items-center gap-2 mt-0.5">
+                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                             <span
                               className="text-[10px] font-medium px-2 py-0.5 rounded-full"
                               style={{
@@ -762,6 +1046,26 @@ export function ProfilesView({
                             >
                               {p.tag}
                             </span>
+                            <select
+                              value={p.status || "new"}
+                              onChange={(e) =>
+                                onUpdate({ ...p, status: e.target.value }).catch((err) =>
+                                  setError(String(err))
+                                )
+                              }
+                              title="Изменить статус профиля"
+                              className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full border outline-none cursor-pointer ${currentStatus.cls}`}
+                            >
+                              {PROFILE_STATUSES.map((st) => (
+                                <option
+                                  key={st.id}
+                                  value={st.id}
+                                  className="bg-[#121418] text-zinc-200"
+                                >
+                                  {st.label}
+                                </option>
+                              ))}
+                            </select>
                             <span className="text-[11px] text-zinc-500">
                               {p.createdAt}
                             </span>
@@ -770,6 +1074,14 @@ export function ProfilesView({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => handleExportZip(p)}
+                          disabled={isBusy}
+                          className="p-1.5 rounded-lg text-zinc-400 hover:text-sky-300 hover:bg-zinc-800 transition cursor-pointer disabled:opacity-30"
+                          title="Экспортировать полный бэкап профиля (.zip на рабочий стол)"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           onClick={() => setEditingProfile({ ...p })}
                           disabled={isBusy}
@@ -1043,6 +1355,24 @@ export function ProfilesView({
 
             {networkMode === "custom" && (
               <div className="space-y-2">
+                {proxies.length > 0 && (
+                  <ProxyPoolPicker
+                    proxies={proxies}
+                    profiles={profiles}
+                    currentUrl={customProxy}
+                    onPick={(px) => {
+                      setCustomProxy(px.url);
+                      setProxyResult(null);
+                      if (px.status === "ok") {
+                        if (px.timezone) setTimezone(px.timezone);
+                        if (px.language) setLanguage(px.language);
+                        setGeoLat(px.lat ?? null);
+                        setGeoLon(px.lon ?? null);
+                        setWebrtcIp(px.ip ?? null);
+                      }
+                    }}
+                  />
+                )}
                 <label className="block text-xs text-zinc-400">
                   Адрес прокси (socks5://user:pass@ip:port или http://ip:port)
                 </label>
@@ -1072,6 +1402,15 @@ export function ProfilesView({
                   </button>
                 </div>
 
+                {webrtcIp && (
+                  <p className="text-[10px] text-emerald-400/90">
+                    Гео применено: WebRTC IP {webrtcIp}
+                    {geoLat != null && geoLon != null
+                      ? ` · координаты ${geoLat.toFixed(2)}, ${geoLon.toFixed(2)}`
+                      : ""}
+                  </p>
+                )}
+
                 {proxyResult && (
                   <div
                     className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
@@ -1092,6 +1431,9 @@ export function ProfilesView({
                           onClick={() => {
                             if (proxyResult.timezone) setTimezone(proxyResult.timezone);
                             if (proxyResult.language) setLanguage(proxyResult.language);
+                            setGeoLat(proxyResult.lat ?? null);
+                            setGeoLon(proxyResult.lon ?? null);
+                            setWebrtcIp(proxyResult.ip ?? null);
                           }}
                           className="px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-semibold cursor-pointer"
                         >
@@ -1255,6 +1597,31 @@ export function ProfilesView({
 
             {editingProfile.networkMode === "custom" && (
               <div className="space-y-2">
+                {proxies.length > 0 && (
+                  <ProxyPoolPicker
+                    proxies={proxies}
+                    profiles={profiles.filter((x) => x.id !== editingProfile.id)}
+                    currentUrl={editingProfile.customProxy}
+                    onPick={(px) => {
+                      setProxyResult(null);
+                      const ok = px.status === "ok";
+                      setEditingProfile({
+                        ...editingProfile,
+                        customProxy: px.url,
+                        fingerprint: ok
+                          ? {
+                              ...editingProfile.fingerprint,
+                              timezone: px.timezone || editingProfile.fingerprint.timezone,
+                              language: px.language || editingProfile.fingerprint.language,
+                              geoLatitude: px.lat ?? null,
+                              geoLongitude: px.lon ?? null,
+                              webrtcIp: px.ip ?? null,
+                            }
+                          : editingProfile.fingerprint,
+                      });
+                    }}
+                  />
+                )}
                 <label className="block text-xs text-zinc-400">
                   Адрес прокси
                 </label>
@@ -1287,6 +1654,16 @@ export function ProfilesView({
                   </button>
                 </div>
 
+                {editingProfile.fingerprint.webrtcIp && (
+                  <p className="text-[10px] text-emerald-400/90">
+                    Гео применено: WebRTC IP {editingProfile.fingerprint.webrtcIp}
+                    {editingProfile.fingerprint.geoLatitude != null &&
+                    editingProfile.fingerprint.geoLongitude != null
+                      ? ` · координаты ${editingProfile.fingerprint.geoLatitude.toFixed(2)}, ${editingProfile.fingerprint.geoLongitude.toFixed(2)}`
+                      : ""}
+                  </p>
+                )}
+
                 {proxyResult && (
                   <div
                     className={`px-3 py-2 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
@@ -1313,6 +1690,9 @@ export function ProfilesView({
                                   proxyResult.timezone || editingProfile.fingerprint.timezone,
                                 language:
                                   proxyResult.language || editingProfile.fingerprint.language,
+                                geoLatitude: proxyResult.lat ?? null,
+                                geoLongitude: proxyResult.lon ?? null,
+                                webrtcIp: proxyResult.ip ?? null,
                               },
                             })
                           }
@@ -1397,6 +1777,347 @@ export function ProfilesView({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Bulk Create Modal */}
+      {showBulkCreate && (
+        <div
+          onClick={() => !bulkBusy && setShowBulkCreate(false)}
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleBulkCreateSubmit}
+            className="w-full max-w-md bg-[#121418] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-amber-400" />
+                  Массовое создание профилей
+                </h3>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  Каждый профиль получит уникальный отпечаток устройства
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkCreate(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="block text-xs text-zinc-400 mb-1">Префикс имени</label>
+                <input
+                  type="text"
+                  value={bulkPrefix}
+                  onChange={(e) => setBulkPrefix(e.target.value)}
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Кол-во (до 20)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={bulkCount}
+                  onChange={(e) =>
+                    setBulkCount(Math.max(1, Math.min(20, parseInt(e.target.value, 10) || 1)))
+                  }
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Метка / тег</label>
+                <input
+                  type="text"
+                  value={bulkTag}
+                  onChange={(e) => setBulkTag(e.target.value)}
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">Отпечаток ОС</label>
+                <select
+                  value={bulkOs}
+                  onChange={(e) => setBulkOs(e.target.value)}
+                  className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                >
+                  <option value="windows">Windows 10/11</option>
+                  <option value="macos">macOS (Apple Silicon)</option>
+                  <option value="linux">Linux x86_64</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs text-zinc-400 mb-1.5">Цвет метки</label>
+              <div className="flex items-center gap-2">
+                {TAG_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setBulkColor(c)}
+                    className={`w-6 h-6 rounded-md cursor-pointer transition ${
+                      bulkColor === c ? "ring-2 ring-white scale-110" : "opacity-75 hover:opacity-100"
+                    }`}
+                    style={{ backgroundColor: c }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#0c0e11] border border-zinc-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bulkAssignProxies}
+                onChange={(e) => setBulkAssignProxies(e.target.checked)}
+                className="mt-0.5 accent-[var(--accent)]"
+              />
+              <span className="text-xs text-zinc-300 leading-relaxed">
+                Раздать свободные прокси из менеджера (по одному на профиль) и подстроить часовой пояс, язык, геолокацию и WebRTC под IP
+                <span className="block text-[10px] text-zinc-500 mt-0.5">
+                  Свободных прокси сейчас:{" "}
+                  {
+                    proxies.filter(
+                      (px) =>
+                        px.status !== "error" &&
+                        !profiles.some(
+                          (p) => p.networkMode === "custom" && p.customProxy.trim() === px.url.trim()
+                        )
+                    ).length
+                  }
+                  . Профили без прокси получат режим ZapretOne.
+                </span>
+              </span>
+            </label>
+
+            <div className="pt-1 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkCreate(false)}
+                className="px-4 py-2 rounded-lg text-xs text-zinc-300 bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={bulkBusy}
+                className="px-5 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {bulkBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Создать {bulkCount} шт.
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Zip Import Modal */}
+      {showImportZip && (
+        <div
+          onClick={() => !zipBusy && setShowImportZip(false)}
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleImportZipSubmit}
+            className="w-full max-w-md bg-[#121418] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Upload className="w-4 h-4 text-sky-400" />
+                Импорт профиля из .zip
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowImportZip(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed">
+              Укажите полный путь к файлу бэкапа RocketOne (создаётся кнопкой{" "}
+              <Archive className="w-3 h-3 inline -mt-0.5" /> на карточке профиля). Совет: в Проводнике
+              зажмите Shift + ПКМ по файлу → «Копировать как путь».
+            </p>
+            <input
+              type="text"
+              value={zipImportPath}
+              onChange={(e) => setZipImportPath(e.target.value)}
+              placeholder="C:\Users\Имя\Desktop\RocketOne_Profile_Аккаунт_20261215_1200.zip"
+              className="w-full bg-[#0c0e11] border border-zinc-800 focus:border-[var(--accent)] rounded-lg px-3 py-2 text-xs font-mono text-white outline-none"
+              autoFocus
+            />
+            <div className="pt-1 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowImportZip(false)}
+                className="px-4 py-2 rounded-lg text-xs text-zinc-300 bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={zipBusy || !zipImportPath.trim()}
+                className="px-5 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {zipBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Импортировать
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Action Synchronizer Modal */}
+      {showSyncModal && (
+        <div
+          onClick={() => setShowSyncModal(false)}
+          className="fixed inset-0 bg-black/70 backdrop-blur-xs z-50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#121418] border border-zinc-800 rounded-2xl p-5 shadow-2xl space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Radio className="w-4 h-4 gx-accent-text" />
+                  Синхронизатор действий
+                </h3>
+                <p className="text-[11px] text-zinc-500 mt-0.5">
+                  Клики и ввод в ведущем профиле повторяются в ведомых с паузой 0.1–0.4 с
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSyncModal(false)}
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {syncActive ? (
+              <div className="space-y-3">
+                <div className="px-3 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200">
+                  Синхронизация сейчас активна. Остановите её, чтобы изменить набор профилей.
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await onStopSync();
+                        setShowSyncModal(false);
+                      } catch (err) {
+                        setError(String(err));
+                      }
+                    }}
+                    className="px-5 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    Остановить синхронизацию
+                  </button>
+                </div>
+              </div>
+            ) : runningRegularProfiles.length < 2 ? (
+              <div className="px-3 py-3 rounded-xl bg-[#0c0e11] border border-zinc-800 text-xs text-zinc-400 leading-relaxed">
+                Запустите минимум <b className="text-white">2 профиля</b> (кнопка «Старт» на карточках), затем откройте синхронизатор снова. Сейчас запущено: {runningRegularProfiles.length}.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Ведущий профиль (где вы действуете)</label>
+                  <select
+                    value={syncMasterId}
+                    onChange={(e) => {
+                      const m = e.target.value;
+                      setSyncMasterId(m);
+                      setSyncSlaveIds((prev) => prev.filter((id) => id !== m));
+                    }}
+                    className="w-full bg-[#0c0e11] border border-zinc-800 rounded-lg px-3 py-2 text-sm text-white outline-none"
+                  >
+                    {runningRegularProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1.5">Ведомые профили (повторяют действия)</label>
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                    {runningRegularProfiles
+                      .filter((p) => p.id !== syncMasterId)
+                      .map((p) => (
+                        <label
+                          key={p.id}
+                          className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-[#0c0e11] border border-zinc-800 cursor-pointer text-xs text-zinc-200"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={syncSlaveIds.includes(p.id)}
+                            onChange={(e) =>
+                              setSyncSlaveIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, p.id]
+                                  : prev.filter((id) => id !== p.id)
+                              )
+                            }
+                            className="accent-[var(--accent)]"
+                          />
+                          <span
+                            className="w-2.5 h-2.5 rounded-sm"
+                            style={{ backgroundColor: p.tagColor }}
+                          />
+                          {p.name}
+                        </label>
+                      ))}
+                  </div>
+                </div>
+                <p className="text-[10px] text-zinc-500 leading-relaxed">
+                  Переход по ссылкам повторяется кликом — откройте во всех профилях одну и ту же страницу перед стартом.
+                </p>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowSyncModal(false)}
+                    className="px-4 py-2 rounded-lg text-xs text-zinc-300 bg-zinc-800 hover:bg-zinc-700 cursor-pointer"
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!syncMasterId || syncSlaveIds.length === 0}
+                    onClick={async () => {
+                      try {
+                        await onStartSync(syncMasterId, syncSlaveIds);
+                        setShowSyncModal(false);
+                      } catch (err) {
+                        setError(String(err));
+                      }
+                    }}
+                    className="px-5 py-2 rounded-lg text-xs font-semibold gx-accent-bg text-[#0b0c0e] hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    Запустить ({syncSlaveIds.length})
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

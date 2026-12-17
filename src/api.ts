@@ -17,6 +17,7 @@ import type {
   ProbeProgressPayload,
   ProbeResult,
   ProxyCheckResult,
+  SavedProxy,
   ZapretReleaseInfo,
   ZapretStatusSnapshot,
 } from "./types";
@@ -41,11 +42,15 @@ export const createProfile = (input: {
   name: string;
   tag: string;
   tagColor: string;
+  status?: string;
   networkMode: string;
   customProxy: string;
   osPreset: string;
   timezone: string;
   language: string;
+  geoLatitude?: number | null;
+  geoLongitude?: number | null;
+  webrtcIp?: string | null;
   notes: string;
 }) => invoke<BrowserProfile>("create_profile", { input });
 export const updateProfile = (profile: BrowserProfile) =>
@@ -266,6 +271,35 @@ export const installCatalogExtension = (slug: string, profileId?: string | null)
   invoke<string>("install_catalog_extension", { slug, profileId: profileId ?? null });
 export const uninstallCatalogExtension = (slug: string, profileId?: string | null) =>
   invoke<string>("uninstall_catalog_extension", { slug, profileId: profileId ?? null });
+
+// v0.7.0: Proxy Manager, Bulk Create, Profile Zip Backup/Restore, Action Synchronizer
+export const getProxies = () => invoke<SavedProxy[]>("get_proxies");
+export const addProxiesBulk = (rawLines: string) =>
+  invoke<SavedProxy[]>("add_proxies_bulk", { rawLines });
+export const deleteProxy = (proxyId: string) =>
+  invoke<SavedProxy[]>("delete_proxy", { proxyId });
+export const checkSavedProxy = (proxyId: string) =>
+  invoke<SavedProxy>("check_saved_proxy", { proxyId });
+export const checkAllProxies = () => invoke<SavedProxy[]>("check_all_proxies");
+
+export const bulkCreateProfiles = (params: {
+  prefix: string;
+  count: number;
+  osPreset: string;
+  tag: string;
+  tagColor: string;
+  assignFreeProxies: boolean;
+}) => invoke<BrowserProfile[]>("bulk_create_profiles", params);
+
+export const exportProfileZip = (profileId: string) =>
+  invoke<string>("export_profile_zip", { profileId });
+export const importProfileZip = (zipPath: string) =>
+  invoke<BrowserProfile>("import_profile_zip", { zipPath });
+
+export const startActionSync = (masterId: string, slaveIds: string[]) =>
+  invoke<void>("start_action_sync", { masterId, slaveIds });
+export const stopActionSync = () => invoke<void>("stop_action_sync");
+
 
 
 

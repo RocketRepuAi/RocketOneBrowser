@@ -17,6 +17,8 @@ pub struct ProxyCheckResult {
     pub city: Option<String>,
     pub timezone: Option<String>,
     pub language: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
     pub latency_ms: Option<u64>,
     pub error: Option<String>,
 }
@@ -30,6 +32,8 @@ struct IpApiResp {
     country_code: Option<String>,
     city: Option<String>,
     timezone: Option<String>,
+    lat: Option<f64>,
+    lon: Option<f64>,
     query: Option<String>,
 }
 
@@ -77,22 +81,49 @@ pub fn country_code_to_language(code: &str) -> String {
     .to_string()
 }
 
-fn normalize_proxy_url(raw: &str) -> String {
+/// Normalizes common proxy formats:
+/// - `socks5://user:pass@ip:port`, `http://ip:port`
+/// - `ip:port:user:pass` -> `http://user:pass@ip:port`
+/// - `user:pass@ip:port` -> `http://user:pass@ip:port`
+/// - `ip:port` -> `http://ip:port`
+pub fn normalize_proxy_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();
     }
     if trimmed.contains("://") {
-        trimmed.to_string()
-    } else {
-        format!("http://{trimmed}")
+        return trimmed.to_string();
+    }
+    if !trimmed.contains('@') {
+        let parts: Vec<&str> = trimmed.split(':').collect();
+        if parts.len() == 4 {
+            // ip:port:user:pass
+            return format!("http://{}:{}@{}:{}", parts[2], parts[3], parts[0], parts[1]);
+        }
+    }
+    format!("http://{trimmed}")
+}
+
+fn proxy_err(msg: String, latency_ms: Option<u64>) -> ProxyCheckResult {
+    ProxyCheckResult {
+        ok: false,
+        ip: None,
+        country: None,
+        country_code: None,
+        city: None,
+        timezone: None,
+        language: None,
+        lat: None,
+        lon: None,
+        latency_ms,
+        error: Some(msg),
     }
 }
 
 pub async fn check_proxy_geo(raw_proxy: &str) -> ProxyCheckResult {
     let proxy_url = normalize_proxy_url(raw_proxy);
     let mut builder = reqwest::Client::builder()
-        .user_agent("RocketOne/0.6")
+        .user_agent("RocketOne/0.7")
         .timeout(Duration::from_secs(9));
 
     if !proxy_url.is_empty() {
@@ -100,42 +131,18 @@ pub async fn check_proxy_geo(raw_proxy: &str) -> ProxyCheckResult {
             Ok(p) => {
                 builder = builder.proxy(p);
             }
-            Err(e) => {
-                return ProxyCheckResult {
-                    ok: false,
-                    ip: None,
-                    country: None,
-                    country_code: None,
-                    city: None,
-                    timezone: None,
-                    language: None,
-                    latency_ms: None,
-                    error: Some(format!("Некорректный формат прокси: {e}")),
-                };
-            }
+            Err(e) => return proxy_err(format!("Некорректный формат прокси: {e}"), None),
         }
     }
 
     let client = match builder.build() {
         Ok(c) => c,
-        Err(e) => {
-            return ProxyCheckResult {
-                ok: false,
-                ip: None,
-                country: None,
-                country_code: None,
-                city: None,
-                timezone: None,
-                language: None,
-                latency_ms: None,
-                error: Some(format!("Ошибка HTTP-клиента: {e}")),
-            };
-        }
+        Err(e) => return proxy_err(format!("Ошибка HTTP-клиента: {e}"), None),
     };
 
     let started = Instant::now();
     let resp = client
-        .get("http://ip-api.com/json/?fields=status,message,country,countryCode,city,timezone,query")
+        .get("http://ip-api.com/json/?fields=status,message,country,countryCode,city,timezone,lat,lon,query")
         .send()
         .await;
 
@@ -144,10 +151,7 @@ pub async fn check_proxy_geo(raw_proxy: &str) -> ProxyCheckResult {
             let latency_ms = started.elapsed().as_millis() as u64;
             match r.json::<IpApiResp>().await {
                 Ok(data) if data.status.as_deref() == Some("success") => {
-                    let lang = data
-                        .country_code
-                        .as_deref()
-                        .map(country_code_to_language);
+                    let lang = data.country_code.as_deref().map(country_code_to_language);
                     ProxyCheckResult {
                         ok: true,
                         ip: data.query,
@@ -156,59 +160,22 @@ pub async fn check_proxy_geo(raw_proxy: &str) -> ProxyCheckResult {
                         city: data.city,
                         timezone: data.timezone,
                         language: lang,
+                        lat: data.lat,
+                        lon: data.lon,
                         latency_ms: Some(latency_ms),
                         error: None,
                     }
                 }
-                Ok(data) => ProxyCheckResult {
-                    ok: false,
-                    ip: None,
-                    country: None,
-                    country_code: None,
-                    city: None,
-                    timezone: None,
-                    language: None,
-                    latency_ms: Some(latency_ms),
-                    error: Some(
-                        data.message
-                            .unwrap_or_else(|| "GeoIP-сервис не вернул данные".to_string()),
-                    ),
-                },
-                Err(e) => ProxyCheckResult {
-                    ok: false,
-                    ip: None,
-                    country: None,
-                    country_code: None,
-                    city: None,
-                    timezone: None,
-                    language: None,
-                    latency_ms: Some(latency_ms),
-                    error: Some(format!("Ошибка разбора ответа: {e}")),
-                },
+                Ok(data) => proxy_err(
+                    data.message
+                        .unwrap_or_else(|| "GeoIP-сервис не вернул данные".to_string()),
+                    Some(latency_ms),
+                ),
+                Err(e) => proxy_err(format!("Ошибка разбора ответа: {e}"), Some(latency_ms)),
             }
         }
-        Ok(r) => ProxyCheckResult {
-            ok: false,
-            ip: None,
-            country: None,
-            country_code: None,
-            city: None,
-            timezone: None,
-            language: None,
-            latency_ms: None,
-            error: Some(format!("Прокси вернул HTTP {}", r.status())),
-        },
-        Err(e) => ProxyCheckResult {
-            ok: false,
-            ip: None,
-            country: None,
-            country_code: None,
-            city: None,
-            timezone: None,
-            language: None,
-            latency_ms: None,
-            error: Some(format!("Не удалось подключиться через прокси: {e}")),
-        },
+        Ok(r) => proxy_err(format!("Прокси вернул HTTP {}", r.status()), None),
+        Err(e) => proxy_err(format!("Не удалось подключиться через прокси: {e}"), None),
     }
 }
 
@@ -617,3 +584,225 @@ pub fn uninstall_catalog_extension(
     }
     Ok(format!("Расширение «{}» удалено", meta.name))
 }
+
+// ==================== 5. Proxy Manager ====================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedProxy {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub ip: Option<String>,
+    #[serde(default)]
+    pub country: Option<String>,
+    #[serde(default)]
+    pub country_code: Option<String>,
+    #[serde(default)]
+    pub city: Option<String>,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub lat: Option<f64>,
+    #[serde(default)]
+    pub lon: Option<f64>,
+    #[serde(default)]
+    pub latency_ms: Option<u64>,
+    /// "unchecked" | "ok" | "error"
+    #[serde(default = "default_proxy_status")]
+    pub status: String,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+fn default_proxy_status() -> String {
+    "unchecked".to_string()
+}
+
+fn proxies_path() -> PathBuf {
+    crate::config::app_data_dir().join("proxies.json")
+}
+
+pub fn load_proxies() -> Vec<SavedProxy> {
+    let path = proxies_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(list) = serde_json::from_str::<Vec<SavedProxy>>(&raw) {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+pub fn save_proxies(list: &[SavedProxy]) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(list)
+        .map_err(|e| format!("Ошибка сериализации прокси: {e}"))?;
+    fs::write(proxies_path(), json).map_err(|e| format!("Ошибка записи proxies.json: {e}"))
+}
+
+pub fn parse_bulk_proxies(raw: &str) -> Vec<SavedProxy> {
+    let mut out = Vec::new();
+    let base_ts = chrono::Utc::now().timestamp_millis();
+    for (idx, line) in raw.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let url = normalize_proxy_url(trimmed);
+        if url.is_empty() {
+            continue;
+        }
+        // Build a short display label from host:port (hiding password)
+        let without_scheme = url
+            .split("://")
+            .nth(1)
+            .unwrap_or(&url);
+        let host_part = without_scheme
+            .rsplit('@')
+            .next()
+            .unwrap_or(without_scheme);
+        out.push(SavedProxy {
+            id: format!("px_{}_{}", base_ts, idx),
+            name: host_part.to_string(),
+            url,
+            ip: None,
+            country: None,
+            country_code: None,
+            city: None,
+            timezone: None,
+            language: None,
+            lat: None,
+            lon: None,
+            latency_ms: None,
+            status: "unchecked".to_string(),
+            last_error: None,
+        });
+    }
+    out
+}
+
+pub fn apply_check_to_proxy(proxy: &mut SavedProxy, res: &ProxyCheckResult) {
+    if res.ok {
+        proxy.status = "ok".to_string();
+        proxy.ip = res.ip.clone();
+        proxy.country = res.country.clone();
+        proxy.country_code = res.country_code.clone();
+        proxy.city = res.city.clone();
+        proxy.timezone = res.timezone.clone();
+        proxy.language = res.language.clone();
+        proxy.lat = res.lat;
+        proxy.lon = res.lon;
+        proxy.latency_ms = res.latency_ms;
+        proxy.last_error = None;
+    } else {
+        proxy.status = "error".to_string();
+        proxy.latency_ms = res.latency_ms;
+        proxy.last_error = res.error.clone();
+    }
+}
+
+// ==================== 6. Profile .zip Backup & Restore ====================
+
+pub fn export_profile_zip(profile: &crate::config::BrowserProfile) -> Result<String, String> {
+    use std::io::Write;
+    let out_dir = dirs::desktop_dir()
+        .or_else(dirs::download_dir)
+        .unwrap_or_else(crate::config::app_data_dir);
+    let safe_name: String = profile
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(36)
+        .collect();
+    let zip_path = out_dir.join(format!(
+        "RocketOne_Profile_{}_{}.zip",
+        if safe_name.is_empty() { "profile" } else { &safe_name },
+        chrono::Local::now().format("%Y%m%d_%H%M")
+    ));
+
+    let file = fs::File::create(&zip_path)
+        .map_err(|e| format!("Не удалось создать архив бэкапа: {e}"))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    let meta_json = serde_json::to_string_pretty(profile)
+        .map_err(|e| format!("Ошибка сериализации профиля: {e}"))?;
+    zip.start_file("profile.json", opts)
+        .map_err(|e| format!("Ошибка записи profile.json в zip: {e}"))?;
+    zip.write_all(meta_json.as_bytes())
+        .map_err(|e| format!("Ошибка записи данных: {e}"))?;
+
+    let pdir = profile_data_dir(&profile.id);
+    for fname in [
+        "cookies.sqlite",
+        "rocketone_cookies_export.json",
+        "sessionstore.jsonlz4",
+        "places.sqlite",
+        "favicons.sqlite",
+    ] {
+        let fpath = pdir.join(fname);
+        if fpath.is_file() {
+            if let Ok(bytes) = fs::read(&fpath) {
+                if zip.start_file(format!("data/{fname}"), opts).is_ok() {
+                    let _ = zip.write_all(&bytes);
+                }
+            }
+        }
+    }
+
+    zip.finish()
+        .map_err(|e| format!("Ошибка завершения архива: {e}"))?;
+    Ok(zip_path.to_string_lossy().to_string())
+}
+
+pub fn import_profile_zip(zip_path_str: &str) -> Result<crate::config::BrowserProfile, String> {
+    use std::io::Read;
+    let trimmed = zip_path_str.trim().trim_matches('"');
+    let zip_path = PathBuf::from(trimmed);
+    if !zip_path.is_file() {
+        return Err(format!("Файл бэкапа не найден: {}", zip_path.display()));
+    }
+    let file = fs::File::open(&zip_path)
+        .map_err(|e| format!("Не удалось открыть zip-архив: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Повреждённый zip-архив профиля: {e}"))?;
+
+    let mut meta_raw = String::new();
+    {
+        let mut entry = archive
+            .by_name("profile.json")
+            .map_err(|_| "В архиве отсутствует profile.json (это не бэкап RocketOne)".to_string())?;
+        entry
+            .read_to_string(&mut meta_raw)
+            .map_err(|e| format!("Ошибка чтения profile.json: {e}"))?;
+    }
+
+    let mut profile: crate::config::BrowserProfile = serde_json::from_str(&meta_raw)
+        .map_err(|e| format!("Некорректный формат profile.json: {e}"))?;
+    // Assign fresh unique ID so it never collides with an existing profile
+    profile.id = format!("prof_{}", chrono::Utc::now().timestamp_millis());
+    profile.created_at = chrono::Local::now().format("%d.%m.%Y").to_string();
+
+    let pdir = profile_data_dir(&profile.id);
+    fs::create_dir_all(&pdir).map_err(|e| format!("Ошибка создания папки профиля: {e}"))?;
+
+    for i in 0..archive.len() {
+        if let Ok(mut entry) = archive.by_index(i) {
+            let name = entry.name().replace('\\', "/");
+            if let Some(rel) = name.strip_prefix("data/") {
+                if !rel.is_empty() && !rel.contains('/') && !rel.contains("..") {
+                    let mut buf = Vec::new();
+                    if entry.read_to_end(&mut buf).is_ok() {
+                        let _ = fs::write(pdir.join(rel), &buf);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(profile)
+}
+

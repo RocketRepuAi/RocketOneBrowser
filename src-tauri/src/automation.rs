@@ -241,6 +241,9 @@ pub struct AutomationBridge {
     waiters: Mutex<HashMap<String, oneshot::Sender<BridgeCommandResult>>>,
     /// Profile currently recording user actions (Stage 2 Macro Recorder)
     recording_profile: Mutex<Option<String>>,
+    /// Live Action Synchronizer (Window Synchronizer): master profile -> slave profiles
+    sync_master: Mutex<Option<String>>,
+    sync_slaves: Mutex<Vec<String>>,
     /// Event-driven wakeup for idle long-polling Camoufox agents (zero idle CPU/IPC overhead)
     pub notify: Arc<Notify>,
     pub cancel_flag: Arc<AtomicBool>,
@@ -253,6 +256,8 @@ impl AutomationBridge {
             pending: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
             recording_profile: Mutex::new(None),
+            sync_master: Mutex::new(None),
+            sync_slaves: Mutex::new(Vec::new()),
             notify: Arc::new(Notify::new()),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             is_running: Arc::new(AtomicBool::new(false)),
@@ -264,12 +269,49 @@ impl AutomationBridge {
         self.notify.notify_waiters();
     }
 
+    pub async fn set_sync(&self, master: Option<String>, slaves: Vec<String>) {
+        *self.sync_master.lock().await = master;
+        *self.sync_slaves.lock().await = slaves;
+        self.notify.notify_waiters();
+    }
+
+    pub async fn get_all_sync_slaves(&self) -> Vec<String> {
+        if self.sync_master.lock().await.is_none() {
+            return Vec::new();
+        }
+        self.sync_slaves.lock().await.clone()
+    }
+
+    pub async fn get_sync_slaves_for(&self, profile_id: &str) -> Vec<String> {
+        let is_master = self
+            .sync_master
+            .lock()
+            .await
+            .as_deref()
+            .map(|m| m == profile_id)
+            .unwrap_or(false);
+        if !is_master {
+            return Vec::new();
+        }
+        self.sync_slaves.lock().await.clone()
+    }
+
     pub async fn is_recording_for(&self, profile_id: &str) -> bool {
-        self.recording_profile
+        let rec = self
+            .recording_profile
             .lock()
             .await
             .as_deref()
             .map(|p| p == profile_id)
+            .unwrap_or(false);
+        if rec {
+            return true;
+        }
+        self.sync_master
+            .lock()
+            .await
+            .as_deref()
+            .map(|m| m == profile_id)
             .unwrap_or(false)
     }
 

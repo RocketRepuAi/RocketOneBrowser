@@ -2,21 +2,30 @@ export interface ProfileFingerprint {
   osPreset: "windows" | "macos" | "linux" | string;
   userAgent: string;
   platform: string;
+  oscpu?: string;
   screenWidth: number;
   screenHeight: number;
   cpuCores: number;
+  deviceMemory?: number;
+  devicePixelRatio?: number;
   timezone: string;
   language: string;
+  geoLatitude?: number | null;
+  geoLongitude?: number | null;
+  webrtcIp?: string | null;
   webglVendor: string;
   webglRenderer: string;
   canvasOffset: number;
 }
+
+export type ProfileStatus = "new" | "warming" | "ready" | "active" | "checkpoint";
 
 export interface BrowserProfile {
   id: string;
   name: string;
   tag: string;
   tagColor: string;
+  status?: ProfileStatus | string;
   networkMode: "zapretone" | "direct" | "custom" | string;
   customProxy: string;
   notes: string;
@@ -66,8 +75,27 @@ export interface ProxyCheckResult {
   city: string | null;
   timezone: string | null;
   language: string | null;
+  lat?: number | null;
+  lon?: number | null;
   latencyMs: number | null;
   error: string | null;
+}
+
+export interface SavedProxy {
+  id: string;
+  name: string;
+  url: string;
+  ip?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+  city?: string | null;
+  timezone?: string | null;
+  language?: string | null;
+  lat?: number | null;
+  lon?: number | null;
+  latencyMs?: number | null;
+  status: "unchecked" | "ok" | "error" | string;
+  lastError?: string | null;
 }
 
 export interface CatalogExtension {

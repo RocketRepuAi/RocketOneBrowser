@@ -8,14 +8,36 @@ pub struct ProfileFingerprint {
     pub os_preset: String, // "windows" | "macos" | "linux"
     pub user_agent: String,
     pub platform: String,
+    #[serde(default)]
+    pub oscpu: String,
     pub screen_width: u32,
     pub screen_height: u32,
     pub cpu_cores: u32,
+    #[serde(default = "default_device_memory")]
+    pub device_memory: u8,
+    #[serde(default = "default_dpr")]
+    pub device_pixel_ratio: f64,
     pub timezone: String,
     pub language: String,
     pub webgl_vendor: String,
     pub webgl_renderer: String,
     pub canvas_offset: i32,
+    #[serde(default)]
+    pub geo_latitude: Option<f64>,
+    #[serde(default)]
+    pub geo_longitude: Option<f64>,
+    #[serde(default)]
+    pub webrtc_ip: Option<String>,
+}
+
+fn default_device_memory() -> u8 {
+    8
+}
+fn default_dpr() -> f64 {
+    1.0
+}
+fn default_profile_status() -> String {
+    "new".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -25,6 +47,8 @@ pub struct BrowserProfile {
     pub name: String,
     pub tag: String,
     pub tag_color: String,
+    #[serde(default = "default_profile_status")]
+    pub status: String, // "new" | "warming" | "ready" | "active" | "checkpoint"
     pub network_mode: String, // "zapretone" | "direct" | "custom"
     pub custom_proxy: String, // e.g. "socks5://user:pass@1.2.3.4:1080" or "http://..."
     pub notes: String,

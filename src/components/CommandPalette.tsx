@@ -8,6 +8,7 @@ import {
   Play,
   Puzzle,
   Search,
+  Server,
   Shield,
   Terminal,
   Users,
@@ -114,10 +115,18 @@ export function CommandPalette({
       {
         id: "nav-profiles",
         label: "Раздел: Профили",
-        subtitle: "Создание, редактирование, куки и прокси",
+        subtitle: "Создание, редактирование, куки, статусы, бэкапы .zip и синхронизатор",
         group: "Навигация",
         icon: "nav",
         run: () => onNavigate("profiles"),
+      },
+      {
+        id: "nav-proxies",
+        label: "Раздел: Менеджер прокси",
+        subtitle: "Массовый импорт, проверка гео/пинга и контроль уникальности IP",
+        group: "Навигация",
+        icon: "nav",
+        run: () => onNavigate("proxies"),
       },
       {
         id: "nav-automation",
@@ -204,6 +213,7 @@ export function CommandPalette({
     if (action.icon === "automation") return <Play className="w-4 h-4 text-amber-400 shrink-0" />;
     if (action.icon === "tool") return <BookmarkPlus className="w-4 h-4 text-sky-400 shrink-0" />;
     if (action.id === "nav-profiles") return <Users className="w-4 h-4 text-zinc-400 shrink-0" />;
+    if (action.id === "nav-proxies") return <Server className="w-4 h-4 text-zinc-400 shrink-0" />;
     if (action.id === "nav-automation") return <Bot className="w-4 h-4 text-zinc-400 shrink-0" />;
     if (action.id === "nav-extensions") return <Puzzle className="w-4 h-4 text-zinc-400 shrink-0" />;
     if (action.id === "nav-gx") return <Gauge className="w-4 h-4 text-zinc-400 shrink-0" />;
